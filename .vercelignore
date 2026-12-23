@@ -6,5 +6,6 @@
 node_modules
 node_modules_broken
 docs
+projects
 *.tsbuildinfo
 .env*.local

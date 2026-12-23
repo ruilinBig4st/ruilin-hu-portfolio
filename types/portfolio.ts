@@ -38,6 +38,7 @@ export type ProjectScreenshot = {
   title: string;
   description: string;
   kind: "map" | "terminal" | "dashboard";
+  src?: string;
 };
 
 export type Project = {

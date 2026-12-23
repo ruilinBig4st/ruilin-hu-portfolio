@@ -1,0 +1,2607 @@
+---
+title: "ECON 570 Underemployment Analysis"
+date: "November 29, 2026"
+output:
+  html_document:
+    toc: true
+    toc_depth: 2
+    self_contained: true
+---
+
+
+
+```{r setup, include=FALSE}
+# Load the required package and set common display and validation options.
+library(readxl)
+knitr::opts_chunk$set(
+  echo = TRUE, message = FALSE, warning = TRUE,
+  fig.width = 9, fig.height = 5, fig.align = "center", dpi = 160
+)
+options(stringsAsFactors = FALSE, knitr.kable.NA = "--")
+
+data_dir <- "data/analysis"
+resource_dir <- "data/resources"
+cv_seed <- 570
+n_folds <- 5
+n_repeats <- 5
+logit_ba_thresholds <- c(40, 45, 50, 55, 60)
+run_source_checks <- TRUE
+
+show_table <- function(x, caption = NULL, digits = 3) {
+  knitr::kable(x, caption = caption, digits = digits, row.names = FALSE)
+}
+
+# Base R keeps these short plotting argument names:
+# col = color; main = title; xlab/ylab = horizontal/vertical axis titles.
+# lty = line style ("solid", "dashed", "dotted"); lwd = line thickness.
+# pch = point symbol (19 is a filled circle); cex = a size multiplier.
+# las = axis-label direction (1 keeps tick labels horizontal).
+# par(mfrow = c(rows, columns)) arranges panels.
+# mar lists bottom, left, top, right margins in text lines.
+# Colors below use ordinary R color names rather than hexadecimal codes.
+```
+
+# Data and cleaning
+
+The workbook contains the supplied occupation links and predictors. We divide
+GPA by 100 and ASVAB by 1,000 to restore their original scales. The continuous occupational underemployment
+score is `1 - onet_ba_share/100`, where `onet_ba_share` is the supplied
+BA-or-higher requirement percentage.
+
+```{r read-data}
+# Read the supplied workbook; check its headers and respondent IDs.
+raw <- as.data.frame(read_excel(file.path(data_dir, "New_more_orgnaized_variables(1).xlsx"),
+  sheet = 1,
+  range = readxl::cell_cols("A:FI"), .name_repair = "minimal"
+), check.names = FALSE)
+if ("Column1" %in% names(raw) && all(is.na(raw$Column1))) raw$Column1 <- NULL
+if (any(!nzchar(names(raw))) || anyDuplicated(names(raw))) stop("Blank/duplicate source headers.")
+if (anyNA(raw$PUBID) || anyDuplicated(raw$PUBID)) stop("PUBID must be unique and nonmissing.")
+needed <- c(
+  "PUBID", "onet_ba_share", "job_code_6m", "CVC_HIGHEST_DEGREE_EVER",
+  "KEY!SEX", "KEY!RACE_ETHNICITY", "KEY!BDATE_Y", "CV_CENSUS_REGION",
+  "YSCH-21300_6GRP", "TRANS_CRD_GPA_OVERALL", "ASVAB_MATH_VERBAL_SCORE_PCT",
+  "CV_HGC_BIO_MOM", "CV_HGC_BIO_DAD", "CV_HH_NET_WORTH_P",
+  "CVC_WKSWK_TEEN2"
+)
+if (!all(needed %in% names(raw))) stop("Required field missing: ", paste(setdiff(needed, names(raw)), collapse = ", "))
+
+cat("Respondents:", nrow(raw), "  Retained fields:", ncol(raw), "\n")
+head(raw[c("PUBID", "CVC_HIGHEST_DEGREE_EVER", "job_code_6m", "onet_ba_share")])
+
+# names(raw)
+# View(raw)
+```
+
+```{r clean-data}
+# Clean predictor-specific codes, convert units, and define the primary sample.
+clean_num <- function(x, lower = -Inf, upper = Inf, codes = -1:-5) {
+  z <- suppressWarnings(as.numeric(x))
+  z[z %in% codes | !is.finite(z) | z < lower | z > upper] <- NA_real_
+  z
+}
+major_levels <- c(
+  "STEM", "Business & Economics", "Social Sciences & Humanities",
+  "Arts & Communications", "Education", "Other"
+)
+cleaned_all <- data.frame(
+  PUBID = raw$PUBID,
+  degree_code = clean_num(raw$CVC_HIGHEST_DEGREE_EVER, 0, 7),
+  onet_ba_share_raw = as.numeric(raw$onet_ba_share),
+  sex = factor(raw[["KEY!SEX"]], levels = 1:2, labels = c("Male", "Female")),
+  race_ethnicity = factor(raw[["KEY!RACE_ETHNICITY"]],
+    levels = c(4, 1, 2, 3),
+    labels = c("NonBlackNonHispanic", "Black", "Hispanic", "Mixed")
+  ),
+  region_1997 = factor(raw$CV_CENSUS_REGION,
+    levels = c(3, 1, 2, 4),
+    labels = c("South", "Northeast", "NorthCentral", "West")
+  ),
+  birth_cohort = factor(raw[["KEY!BDATE_Y"]], levels = 1980:1984),
+  major_group = factor(raw[["YSCH-21300_6GRP"]], levels = major_levels),
+  # GPA is stored in hundredths; ASVAB in thousandths of percentile points.
+  hs_gpa = clean_num(raw$TRANS_CRD_GPA_OVERALL, 0, 430, codes = -1:-9) / 100,
+  asvab_percentile = clean_num(raw$ASVAB_MATH_VERBAL_SCORE_PCT, 0, 100000) / 1000,
+  mother_schooling = clean_num(raw$CV_HGC_BIO_MOM, 0, 20),
+  father_schooling = clean_num(raw$CV_HGC_BIO_DAD, 0, 20),
+  # Genuine negative wealth is retained.
+  wealth_1997 = clean_num(raw$CV_HH_NET_WORTH_P),
+  teen_work_weeks = clean_num(raw$CVC_WKSWK_TEEN2, 0, 314)
+)
+# y is the continuous occupational underemployment score.
+# Keep the supplied share, then construct its complement. Never impute the outcome.
+cleaned_all$score_raw <- 1 - cleaned_all$onet_ba_share_raw / 100
+cleaned_all$share_in_range <- is.finite(cleaned_all$onet_ba_share_raw) &
+  cleaned_all$onet_ba_share_raw >= 0 & cleaned_all$onet_ba_share_raw <= 100
+cleaned_all$y <- ifelse(cleaned_all$share_in_range, cleaned_all$score_raw, NA_real_)
+cleaned_all$asvab_10pct <- cleaned_all$asvab_percentile / 10
+cleaned_all$wealth_asinh <- asinh(cleaned_all$wealth_1997 / 10000)
+cleaned_all$teen_work_years <- cleaned_all$teen_work_weeks / 52
+missing_flag_vars <- c(
+  "hs_gpa", "asvab_10pct", "major_group", "mother_schooling",
+  "father_schooling", "wealth_asinh"
+)
+cleaned_all$hs_gpa_missing <- as.integer(is.na(cleaned_all$hs_gpa))
+cleaned_all$asvab_10pct_missing <- as.integer(is.na(cleaned_all$asvab_10pct))
+cleaned_all$major_group_missing <- as.integer(is.na(cleaned_all$major_group))
+cleaned_all$mother_schooling_missing <- as.integer(is.na(cleaned_all$mother_schooling))
+cleaned_all$father_schooling_missing <- as.integer(is.na(cleaned_all$father_schooling))
+cleaned_all$wealth_asinh_missing <- as.integer(is.na(cleaned_all$wealth_asinh))
+# Degree 4 selects highest-ever BA only, excluding eventual advanced degrees.
+ba <- !is.na(cleaned_all$degree_code) & cleaned_all$degree_code == 4
+has_share <- is.finite(cleaned_all$onet_ba_share_raw)
+primary_eligible <- ba & has_share & cleaned_all$share_in_range
+analysis_data <- cleaned_all[primary_eligible, , drop = FALSE]
+stopifnot(
+  !anyNA(analysis_data$y), all(analysis_data$y >= 0 & analysis_data$y <= 1),
+  !anyDuplicated(analysis_data$PUBID)
+)
+
+
+# cat("Primary sample:",nrow(analysis_data),"respondents\n")
+# summary(analysis_data$y)
+# View(analysis_data)
+```
+
+```{r sample-flow}
+# Show who enters the analysis and keep excluded shares available for review.
+sample_flow <- data.frame(
+  stage = c(
+    "All source respondents", "Highest-ever degree is bachelor's",
+    "Bachelor's respondents with a finite O*NET share", "Share within [0,100]: primary analysis sample"
+  ),
+  n_remaining = c(nrow(raw), sum(ba), sum(ba & has_share), sum(primary_eligible)),
+  n_excluded_at_step = c(0, sum(!ba), sum(ba & !has_share), sum(ba & has_share & !cleaned_all$share_in_range))
+)
+sample_eligibility <- data.frame(
+  PUBID = cleaned_all$PUBID, included_primary = primary_eligible,
+  reason = ifelse(!ba, "Not highest-ever BA", ifelse(!has_share, "O*NET share unavailable",
+    ifelse(!cleaned_all$share_in_range, "O*NET share outside [0,100]", "Included")
+  ))
+)
+outcome_range_audit <- cleaned_all[has_share & !cleaned_all$share_in_range,
+  c("PUBID", "degree_code", "onet_ba_share_raw", "score_raw"),
+  drop = FALSE
+]
+outcome_range_audit$job_code_6m <- raw$job_code_6m[has_share & !cleaned_all$share_in_range]
+outcome_range_audit$primary_action <- rep("Excluded from primary Y; retained in source and sensitivity analyses", nrow(outcome_range_audit))
+show_table(sample_flow, "Primary sample selection", digits = 0)
+cat("Outcome range:", range(analysis_data$y), "\n")
+
+
+# outcome_range_audit
+# head(sample_eligibility)
+```
+
+The main sample includes `r format(nrow(analysis_data),big.mark=',',trim=TRUE)`
+respondents whose highest recorded degree is a bachelor's degree and whose
+occupational BA share is between 0% and 100%. Respondents with higher degrees
+are excluded. Six records have shares slightly above 100%, giving scores
+slightly below zero (for example, 100.01% gives -0.0001); these are excluded
+from the main sample and retained for a supplementary data-quality check.
+A missing occupational underemployment score alone does not establish nonemployment.
+
+## Missing values
+
+Special missing codes and invalid predictor values are first converted to
+`NA` (missing). Valid negative wealth values are retained. Before model
+fitting, we apply the following rules:
+
+| Item | Treatment |
+| --- | --- |
+| Numeric predictors, including transformed wealth | Fill with the median of the available values. |
+| Categorical predictors | Fill with the most common observed category (mode). |
+| Missingness indicators | For GPA, ASVAB, major, each parent's schooling, and wealth, record 1 if missing after cleaning and 0 otherwise. |
+| Occupational outcome | Exclude missing or out-of-range values from the main analysis; never impute the outcome. |
+
+Full-sample fits use medians and modes from the analysis sample. During
+cross-validation, these values are learned from each training fold and applied
+to its held-out fold. Descriptive statistics use observed values before
+imputation.
+
+# Descriptive statistics
+
+These summaries use observed values before imputation.
+They include the
+outcome and all predictors used by 0/A/B/C.
+
+Major describes educational pathways into occupations; high-school transcript
+GPA describes school performance; the early ASVAB composite describes measured
+math/verbal performance. These represent different dimensions, not interchangeable
+measures of ability. The supplied major's alignment to the target BA is still
+unverified. Sex, race/ethnicity, 1997 region and birth cohort account descriptively
+for group, geographic and cohort context; they do not identify causal effects.
+The missingness indicators show how much information has to be filled in.
+
+```{r calculate-summaries, include=FALSE}
+# Calculate observed-value summaries and define display labels.
+numeric_labels <- c(
+  y = "Continuous occupational underemployment score (0-1)",
+  onet_ba_share_raw = "BA-or-higher requirement share (%)",
+  hs_gpa = "High-school GPA (grade points)",
+  asvab_percentile = "ASVAB composite percentile (0-100)",
+  asvab_10pct = "ASVAB composite (10-percentile-point units)",
+  mother_schooling = "Mother's schooling (years)",
+  father_schooling = "Father's schooling (years)",
+  wealth_1997 = "Parental household net worth (1997 dollars)",
+  wealth_asinh = "Parental net worth: asinh(dollars/10,000)")
+# Each observed-value mean describes the sample's average level, not an imputed value.
+# Report medians/quantiles too, since means can be sensitive to skewness and extremes.
+numeric_rows <- list()
+for (v in names(numeric_labels)) {
+  x <- analysis_data[[v]]; z <- x[is.finite(x)]
+  if (!length(z)) stop("No observed values for descriptive variable: ", v)
+  numeric_rows[[length(numeric_rows) + 1L]] <- data.frame(variable = v, label = unname(numeric_labels[v]), n = length(z),
+    # A logical mean is the fraction missing (count / sample size).
+    missing = sum(is.na(x)), missing_pct = 100 * mean(is.na(x)),
+    mean = mean(z), sd = sd(z), minimum = min(z), p25 = unname(quantile(z, .25)),
+    median = median(z), p75 = unname(quantile(z, .75)), maximum = max(z), row.names = NULL)
+}
+numeric_descriptives <- do.call(rbind, numeric_rows)
+factor_labels <- c(sex = "Sex", race_ethnicity = "Race/ethnicity", region_1997 = "1997 Census region",
+  birth_cohort = "Birth cohort", major_group = "Major group")
+category_rows <- list()
+for (v in names(factor_labels)) {
+  x <- analysis_data[[v]]
+  lev <- c(levels(x), if (anyNA(x)) "Missing" else character())
+  text <- as.character(x); text[is.na(text)] <- "Missing"
+  count <- table(factor(text, levels = lev))
+  category_rows[[length(category_rows) + 1L]] <- data.frame(variable = v, label = unname(factor_labels[v]), category = names(count),
+    n = as.integer(count), percent = 100 * as.integer(count) / length(x), row.names = NULL)
+}
+categorical_descriptives <- do.call(rbind, category_rows)
+flag_labels <- c(hs_gpa_missing = "High-school GPA missing", asvab_10pct_missing = "ASVAB missing",
+  major_group_missing = "Major group missing", mother_schooling_missing = "Mother's schooling missing",
+  father_schooling_missing = "Father's schooling missing", wealth_asinh_missing = "Parental wealth missing")
+# For a 0/1 missingness flag, mean(flag) is the missing-source fraction.
+missing_rows <- list()
+for (v in names(flag_labels)) {
+  x <- analysis_data[[v]]
+  stopifnot(!anyNA(x), all(x %in% 0:1))
+  missing_rows[[length(missing_rows) + 1L]] <- data.frame(variable = v, label = unname(flag_labels[v]), n = length(x),
+    n_flagged = sum(x), percent_flagged = 100 * mean(x), row.names = NULL)
+}
+missing_indicator_descriptives <- do.call(rbind, missing_rows)
+
+wealth_observed <- sum(!is.na(analysis_data$wealth_1997))
+wealth_topcoded <- sum(analysis_data$wealth_1997 == 600000, na.rm = TRUE)
+
+
+fmt <- function(x, digits = 3) sprintf(paste0("%.", digits, "f"), x)
+fmtp <- function(x) ifelse(x < .001, "<0.001", sprintf("%.3f", x))
+cv_value <- function(model, field) cv$summary[[field]][cv$summary$model == model]
+coefficient_value <- function(term, field = "estimate", model = "C") {
+  z <- ols_coefficients[ols_coefficients$model == model & ols_coefficients$term == term, ]
+  stopifnot(nrow(z) == 1L); z[[field]]
+}
+numeric_value <- function(variable, field) numeric_descriptives[[field]][numeric_descriptives$variable == variable]
+numeric_table <- function(vars, full = FALSE) {
+  z <- numeric_descriptives[match(vars, numeric_descriptives$variable), ]
+  if (full) {
+    digits <- ifelse(z$variable == "wealth_1997", 0, 3)
+    f <- function(x) vapply(seq_along(x), function(i) fmt(x[i], digits[i]), character(1))
+    return(data.frame(Variable = z$label, `Observed n` = z$n, `Missing (%)` = round(z$missing_pct, 1),
+      `Mean (SD)` = paste0(f(z$mean), " (", f(z$sd), ")"),
+      `Median [P25, P75]` = paste0(f(z$median), " [", f(z$p25), ", ", f(z$p75), "]"),
+      `Min, max` = paste(f(z$minimum), f(z$maximum), sep = ", "), check.names = FALSE))
+  }
+  ans <- data.frame(Variable = z$label, `Observed n` = z$n, `Missing (%)` = round(z$missing_pct, 1),
+    Mean = round(z$mean, 3), SD = round(z$sd, 3), Median = round(z$median, 3),
+    `25th pct.` = round(z$p25, 3), `75th pct.` = round(z$p75, 3), check.names = FALSE)
+  ans
+}
+categorical_table <- function(vars) {
+  z <- categorical_descriptives[categorical_descriptives$variable %in% vars, ]
+  category_labels <- c(NonBlackNonHispanic = "Non-Black/non-Hispanic",
+    Mixed = "Mixed race (non-Hispanic)", NorthCentral = "North Central")
+  ix <- match(z$category, names(category_labels))
+  z$category[!is.na(ix)] <- unname(category_labels[ix[!is.na(ix)]])
+  data.frame(Variable = z$label, Category = z$category, n = z$n, `Percent of sample` = round(z$percent, 2), check.names = FALSE)
+}
+substantive_terms <- c("major_groupBusiness & Economics", "major_groupSocial Sciences & Humanities",
+  "major_groupArts & Communications", "major_groupEducation", "major_groupOther",
+  "hs_gpa", "asvab_10pct", "mother_schooling", "father_schooling", "wealth_asinh")
+substantive_labels <- c("Business and economics vs. STEM", "Social sciences and humanities vs. STEM",
+  "Arts and communications vs. STEM", "Education vs. STEM", "Other majors vs. STEM",
+  "High-school GPA: +1 point", "ASVAB: +10 percentile points", "Mother's schooling: +1 year",
+  "Father's schooling: +1 year", "Wealth: +1 asinh unit")
+coefficient_label <- function(terms) {
+  labels <- c(setNames(substantive_labels, substantive_terms),
+    setNames(paste0(unname(flag_labels), " indicator"), names(flag_labels)),
+    "(Intercept)" = "Intercept", sexFemale = "Female vs. male",
+    race_ethnicityBlack = "Black vs. non-Black/non-Hispanic",
+    race_ethnicityHispanic = "Hispanic vs. non-Black/non-Hispanic",
+    race_ethnicityMixed = "Mixed race vs. non-Black/non-Hispanic",
+    region_1997Northeast = "Northeast vs. South", region_1997NorthCentral = "North Central vs. South",
+    region_1997West = "West vs. South", birth_cohort1981 = "Birth year 1981 vs. 1980",
+    birth_cohort1982 = "Birth year 1982 vs. 1980", birth_cohort1983 = "Birth year 1983 vs. 1980",
+    birth_cohort1984 = "Birth year 1984 vs. 1980")
+  ix <- match(terms, names(labels))
+  result <- terms; result[!is.na(ix)] <- unname(labels[ix[!is.na(ix)]])
+  result
+}
+sensitivity_cv_table <- function(z) data.frame(Model = z$model, n = z$n,
+  `CV RMSE` = z$mean_RMSE, `CV MAE` = z$mean_MAE, `CV R-squared` = z$mean_cv_R2,
+  `Mean predictions outside [0,1]` = z$mean_outside, check.names = FALSE)
+```
+
+```{r numeric-summary}
+# Display the outcome and all numeric measures used by the active models.
+show_table(
+  numeric_table(names(numeric_labels), full = TRUE),
+  "Numeric variables before imputation"
+)
+
+# To inspect the unformatted summaries:
+# numeric_descriptives
+```
+
+```{r categorical-summary}
+# Display category frequencies and each missingness indicator.
+show_table(categorical_table(names(factor_labels)), "Categorical variables", digits = 2)
+show_table(missing_indicator_descriptives[, c("label", "n", "n_flagged", "percent_flagged")],
+  "Missingness indicators",
+  digits = 2
+)
+
+# To inspect a particular predictor:
+# table(analysis_data$major_group,useNA="ifany")
+# summary(analysis_data$wealth_1997)
+```
+
+<span id="score-definition"></span>
+
+**Continuous occupational underemployment score:** Higher scores indicate lower BA-level occupational requirements and greater
+potential educational underemployment among bachelor's-degree holders.
+
+```{r outcome-by-major, fig.width=11, fig.height=5.5, fig.cap="Outcome distribution and observed major groups"}
+# Plot the outcome distribution and unadjusted major-group comparisons.
+saved_plot_settings <- par(mfrow = c(1, 2), mar = c(5.5, 4.5, 3.5, 1))
+hist(analysis_data$y,
+  breaks = seq(0, 1, .05), col = "steelblue", border = "white",
+  xlab = "Continuous occupational\nunderemployment score", main = paste("Primary sample: n =", nrow(analysis_data))
+)
+abline(v = mean(analysis_data$y), col = "darkorange", lty = "dashed", lwd = 2)
+legend("topleft",
+  legend = paste0("Mean = ", fmt(mean(analysis_data$y), 3)),
+  col = "darkorange", lty = "dashed", lwd = 2, bty = "n", cex = .75
+)
+major_observed <- analysis_data[!is.na(analysis_data$major_group), ]
+boxplot(y ~ major_group,
+  data = major_observed, names = rep("", length(major_levels)),
+  col = "cadetblue", ylim = c(0, 1), ylab = "Continuous occupational\nunderemployment score", xlab = "",
+  main = paste("Observed major: n =", nrow(major_observed))
+)
+axis(1, at = seq_along(major_levels), labels = FALSE)
+mtext(c("STEM", "Business", "Social sci. /\nhumanities", "Arts /\ncomm.", "Education", "Other"),
+  side = 1, at = seq_along(major_levels), line = 1, cex = .67
+)
+par(saved_plot_settings)
+```
+
+The score averages `r fmt(mean(analysis_data$y),4)` and varies widely within
+major groups. Missing majors are omitted from the boxplot but retained in
+the regression sample. The mean score is an occupational index, not a binary
+underemployment rate. The boxplots are unadjusted comparisons: broad overlap
+can coexist with adjusted differences in the regression.
+
+Parental wealth is missing for `r fmt(numeric_value('wealth_1997','missing_pct'),1)`
+percent of the sample. Missing family information limits the family-background comparison. Keeping respondents
+through imputation does not recover the information that was not observed.
+
+## Missingness and family-background distributions
+
+The tables above cover all modeled predictors. The views below show the
+shape and missingness of the family measures. The missingness chart covers the active education, ability and family predictors.
+
+```{r missingness-view, fig.width=9, fig.height=4.8, fig.cap="Primary-sample missingness before imputation"}
+# Plot observed missingness; do not impute or remove respondents here.
+missing_vars <- c(
+  "major_group", "hs_gpa", "asvab_percentile", "mother_schooling",
+  "father_schooling", "wealth_1997"
+)
+missing_labels <- c(
+  "Major group", "High-school GPA", "ASVAB", "Mother schooling",
+  "Father schooling", "Parental wealth"
+)
+missingness_plot_data <- data.frame(
+  variable = missing_vars, label = missing_labels,
+  missing_pct = vapply(analysis_data[missing_vars], function(x) 100 * mean(is.na(x)), numeric(1))
+)
+missingness_plot_data <- missingness_plot_data[order(missingness_plot_data$missing_pct), ]
+saved_plot_settings <- par(mar = c(4.5, 11.5, 3, 2))
+positions <- barplot(missingness_plot_data$missing_pct,
+  names.arg = missingness_plot_data$label,
+  horiz = TRUE, las = 1, col = "cadetblue", border = NA, xlim = c(0, 100),
+  xlab = "Missing before imputation (%)", main = "Missing information in the primary sample"
+)
+text(missingness_plot_data$missing_pct, positions, sprintf(" %.1f%%", missingness_plot_data$missing_pct), pos = 4, cex = .85)
+par(saved_plot_settings)
+
+# To inspect the underlying percentages:
+# missing_view
+```
+
+```{r family-distribution-view, fig.width=12, fig.height=8, fig.cap="Observed family measures and their distributions across score quartiles"}
+# Show observed family distributions and compare them across outcome groups.
+dist_vars <- c(
+  "mother_schooling",
+  "father_schooling",
+  "wealth_asinh"
+)
+
+dist_titles <- c(
+  "Mother's education",
+  "Father's education",
+  "Baseline household wealth"
+)
+
+dist_units <- c(
+  "Years of schooling",
+  "Years of schooling",
+  "asinh(wealth / 10,000)"
+)
+
+# Group the continuous outcome for visualization only.
+dist_breaks <- unique(as.numeric(
+  quantile(
+    analysis_data$y,
+    probs = seq(0, 1, 0.25),
+    na.rm = TRUE
+  )
+))
+
+dist_y_group <- cut(
+  analysis_data$y,
+  breaks = dist_breaks,
+  include.lowest = TRUE,
+  labels = paste0("Q", seq_len(length(dist_breaks) - 1))
+)
+
+saved_plot_settings <- par(
+  mfrow = c(2, 3),
+  mar = c(5, 4.8, 3.2, 1),
+  cex.main = 0.95
+)
+
+# Upper row: observed distributions in the primary sample.
+for (variable_index in seq_along(dist_vars)) {
+  x <- analysis_data[[dist_vars[variable_index]]]
+  observed <- x[is.finite(x)]
+
+  hist_breaks <- if (variable_index <= 2) {
+    seq(-0.5, 20.5, 1)
+  } else {
+    "FD"
+  }
+
+  hist(
+    observed,
+    breaks = hist_breaks,
+    col = "cadetblue",
+    border = "white",
+    main = dist_titles[variable_index],
+    xlab = dist_units[variable_index],
+    ylab = "Respondents"
+  )
+
+  abline(
+    v = median(observed),
+    col = "darkorange",
+    lty = "dashed",
+    lwd = 2
+  )
+
+  mtext(
+    sprintf(
+      "Observed n=%d; missing %.1f%%",
+      length(observed),
+      100 * mean(!is.finite(x))
+    ),
+    side = 3,
+    line = 0.1,
+    cex = 0.7
+  )
+}
+
+# Lower row: family distributions across outcome groups.
+for (variable_index in seq_along(dist_vars)) {
+  x <- analysis_data[[dist_vars[variable_index]]]
+  groups <- split(x, dist_y_group)
+
+  group_n <- vapply(
+    groups,
+    function(z) sum(is.finite(z)),
+    numeric(1)
+  )
+
+  # These observed-value group means describe family levels within score quartiles.
+  # Group sizes and observed respondents differ; they are not adjusted effects.
+  group_means <- vapply(
+    groups,
+    function(z) mean(z[is.finite(z)]),
+    numeric(1)
+  )
+
+  boxplot(
+    groups,
+    names = paste0(names(groups), "\nn=", group_n),
+    col = "lightcyan",
+    border = "steelblue",
+    main = paste(dist_titles[variable_index], "by score group"),
+    xlab = "Outcome quartile: low to high",
+    ylab = dist_units[variable_index],
+    outline = TRUE,
+    cex.axis = 0.85
+  )
+
+  points(
+    seq_along(groups),
+    group_means,
+    pch = 18,
+    cex = 1.3,
+    col = "darkorange"
+  )
+}
+
+par(saved_plot_settings)
+```
+
+The upper panels use observed values; dashed lines mark medians. The lower
+panels compare the same measures across score quartiles, with group means
+shown as diamonds. Tied scores stay together, so group sizes may differ.
+The quartiles are for display only: the OLS outcome stays continuous.
+Overlapping distributions are an unadjusted finding and do not substitute
+for the regression or the held-out comparison.
+
+```{r extra-descriptive-statistics, include=FALSE}
+# Keep descriptive checks from the earlier analysis separate from model inputs.
+degree_coverage <- do.call(rbind, lapply(0:7, function(k) data.frame(
+  degree_code = k, respondents = sum(cleaned_all$degree_code == k, na.rm = TRUE),
+  with_finite_score = sum(cleaned_all$degree_code == k & is.finite(cleaned_all$onet_ba_share_raw), na.rm = TRUE))))
+# Optional detail in R: degree_coverage
+
+population_masks <- list("All source rows" = rep(TRUE, nrow(cleaned_all)),
+  "Highest-ever BA" = ba, "Primary sample" = primary_eligible)
+missingness_population <- data.frame(Variable = c("Continuous occupational\nunderemployment score", missing_labels), check.names = FALSE)
+for (population in names(population_masks)) {
+  selected <- population_masks[[population]]
+  missingness_population[[paste0(population, " missing (%)")]] <-
+    vapply(cleaned_all[selected, c("y", missing_vars)], function(x) 100 * mean(is.na(x)), numeric(1))
+}
+# Optional detail in R: missingness_population
+
+teen_observed <- analysis_data$teen_work_weeks[is.finite(analysis_data$teen_work_weeks)]
+teen_work_descriptives <- data.frame(variable = "CVC_WKSWK_TEEN2: cleaned teen work weeks",
+  n = length(teen_observed), missing = sum(is.na(analysis_data$teen_work_weeks)),
+  # Mean observed teen weeks describes this sample, not a timing-verified regressor.
+  mean = mean(teen_observed), sd = sd(teen_observed), minimum = min(teen_observed),
+  p25 = unname(quantile(teen_observed, .25)), median = median(teen_observed),
+  p75 = unname(quantile(teen_observed, .75)), maximum = max(teen_observed))
+# Optional detail in R: teen_work_descriptives
+
+# Optional inspection: degree_coverage; missingness_population; teen_work_descriptives
+```
+
+# Individual occupation examples
+
+SOC (**Standard Occupational Classification**) groups occupations by type of
+work. The supplied Census job code
+may match several detailed O\*NET-SOC occupations. For the selected cases,
+we use the published [Census-to-SOC equivalents](https://www.nlsinfo.org/sites/default/files/attachments/121217/att300.pdf)
+to identify compatible occupations. The respondent's exact specialty remains
+unverified.
+
+**Respondent → Census occupation → compatible O\*NET-SOC occupations →
+BA-or-higher share → score.**
+
+The case checks use [O\*NET 15.0 (June 2010)](https://www.onetcenter.org/dl_files/DataDictionary15_0.pdf)
+from `db_15_0.zip`.
+
+### How the score is calculated
+
+For the selected cases, we first sum the BA-or-higher education percentages
+within each SOC occupation. We then average these shares equally across
+compatible SOC occupations with complete education data. The score is 1
+minus this average divided by 100.
+
+For SOC entry $s$, let $r_{sk}$ be its reported Required Level of Education
+percentage in category $k$. Categories 6--12 cover a bachelor's degree and
+the higher education categories. The code first **sums percentages within SOC**:
+
+$$
+b_s=\sum_{k=6}^{12}r_{sk}.
+$$
+
+For Census group $c$, $S_c$ contains compatible SOC entries with all
+12 education percentages. Their BA shares are averaged equally:
+
+$$
+\bar b_c=\frac{1}{|S_c|}\sum_{s\in S_c}b_s,
+\qquad U_i=1-\frac{\bar b_{c(i)}}{100}.
+$$
+
+Each available SOC receives weight $1/|S_c|$; missing distributions are
+omitted, not assigned a zero requirement. Neither employment counts nor
+O*NET response counts supply weights. Category codes themselves are never
+averaged. The column **SOC entries with data** counts occupation codes, not
+respondents. A score near 1 means lower BA-level occupational requirements;
+it is not the probability that a particular person is underemployed.
+
+The model still uses the supplied Excel `onet_ba_share` in
+`y = 1 - onet_ba_share/100`; the formula above independently reproduces selected
+groups rather than replacing the full input.
+
+```{r select-cases, include=FALSE}
+# Choose score examples and keep the supplied person-to-occupation links.
+linkage_audit <- data.frame(
+  PUBID = cleaned_all$PUBID,
+  highest_degree = cleaned_all$degree_code,
+  major_label = raw[["YSCH-21300_LABEL"]],
+  major_group = as.character(cleaned_all$major_group),
+  job_code_6m = raw$job_code_6m,
+  onet_ba_share = cleaned_all$onet_ba_share_raw,
+  score_raw = cleaned_all$score_raw,
+  included_primary = primary_eligible,
+  occupation_name = NA_character_,
+  linkage_status = "Supplied workbook cache; upstream linkage unverified"
+)
+
+linked <- linkage_audit[is.finite(linkage_audit$onet_ba_share) &
+  !is.na(linkage_audit$job_code_6m), ]
+job_score_audit <- do.call(rbind, lapply(split(linked, linked$job_code_6m), function(z) {
+  data.frame(
+    job_code_6m = z$job_code_6m[1], n = nrow(z),
+    distinct_scores = length(unique(z$onet_ba_share)),
+    minimum_share = min(z$onet_ba_share), maximum_share = max(z$onet_ba_share)
+  )
+}))
+
+stopifnot(all(job_score_audit$distinct_scores == 1L))
+
+cases <- linkage_audit[linkage_audit$included_primary, ]
+targets <- c(0, .25, .50, .75, 1)
+pick <- unique(vapply(targets, function(target) {
+  order(abs(cases$score_raw - target), cases$PUBID)[1]
+}, integer(1)))
+occupation_examples <- cases[pick, ]
+occupation_examples$case_role <- "Primary sample: nearest to prespecified score target"
+anomaly <- linkage_audit[is.finite(linkage_audit$onet_ba_share) &
+  !linkage_audit$included_primary & linkage_audit$highest_degree == 4, ]
+if (nrow(anomaly)) {
+  anomaly <- anomaly[order(anomaly$PUBID)[1], ]
+  anomaly$case_role <- "Out-of-range audit only; excluded from primary sample"
+  occupation_examples <- rbind(occupation_examples, anomaly)
+}
+
+major_mapping_audit <- unique(linkage_audit[, c("major_label", "major_group")])
+
+primary_cases <- occupation_examples[occupation_examples$included_primary, ]
+above50 <- linkage_audit[linkage_audit$included_primary & linkage_audit$onet_ba_share > 50, ]
+above50 <- above50[order(abs(above50$onet_ba_share - 50), above50$PUBID)[1], ]
+above50$case_role <- "Primary sample: immediately above the 50 percent BA boundary"
+if (!above50$PUBID %in% primary_cases$PUBID) primary_cases <- rbind(primary_cases, above50)
+primary_cases <- primary_cases[order(primary_cases$onet_ba_share), ]
+
+boundary_low_case <- linkage_audit[linkage_audit$included_primary & linkage_audit$onet_ba_share <= 50, ]
+boundary_low_case <- boundary_low_case[order(abs(boundary_low_case$onet_ba_share - 50), boundary_low_case$PUBID)[1], ]
+boundary_high_case <- above50
+```
+
+```{r reconstruct-cases, include=FALSE}
+# Read the historical archive and reconstruct the selected occupation scores.
+archive_path <- file.path(resource_dir, "db_15_0.zip")
+if (!file.exists(archive_path)) stop("Case validation requires the supplied O*NET archive: ", archive_path)
+archive_read <- function(member) read.delim(unz(archive_path, paste0("db_15_0/", member)),
+  check.names = FALSE, stringsAsFactors = FALSE, quote = "")
+archive_readme <- readLines(unz(archive_path, "db_15_0/Read Me.txt"), warn = FALSE)
+stopifnot(any(grepl("O\\*NET 15.0 Database", archive_readme)),
+          any(grepl("June 2010 Release", archive_readme)))
+archive_education <- archive_read("Education, Training, and Experience.txt")
+archive_occupations <- archive_read("Occupation Data.txt")
+archive_category_definitions <- archive_read("Education, Training, and Experience Categories.txt")
+archive_category_definitions <- archive_category_definitions[
+  archive_category_definitions[["Element ID"]] == "2.D.1" & archive_category_definitions[["Scale ID"]] == "RL", ]
+stopifnot(setequal(archive_category_definitions$Category, 1:12))
+archive_rl <- archive_education[archive_education[["Element ID"]] == "2.D.1" &
+  archive_education[["Scale ID"]] == "RL", ]
+archive_rl$Category <- as.integer(archive_rl$Category)
+archive_rl[["Data Value"]] <- as.numeric(archive_rl[["Data Value"]])
+stopifnot(all(archive_rl$Category %in% 1:12))
+
+# This is a selected-case lookup, not the original full-sample crosswalk.
+# Census 49-909X includes SOC 49-9093 and 49-9099.
+case_crosswalk <- data.frame(
+  census_code = c(220, 540, 2630, 3030, 5160, 7620, 300),
+  census_title = c("Construction Managers",
+    "Claims Adjusters, Appraisers, Examiners, and Investigators", "Designers",
+    "Dietitians and Nutritionists", "Tellers",
+    "Other Installation, Maintenance, and Repair Workers", "Engineering Managers"),
+  SOC_equivalence = c("11-9021", "13-1030", "27-1020", "29-1031", "43-3071", "49-909X", "11-9041"),
+  matching_regex = c("^11-9021\\.", "^13-103[12]\\.", "^27-102[1-9]\\.",
+    "^29-1031\\.", "^43-3071\\.", "^49-909[39]\\.", "^11-9041\\."),
+  PDF_page = c(24, 25, 30, 31, 37, 43, 24),
+  source_URL = "https://www.nlsinfo.org/sites/default/files/attachments/121217/att300.pdf",
+  stringsAsFactors = FALSE)
+
+case_input_audit <- data.frame(file = basename(archive_path), release = "O*NET 15.0; June 2010")
+
+case_component_rows <- list(); case_category_rows <- list(); case_audit_rows <- list()
+for (i in seq_len(nrow(case_crosswalk))) {
+  mapping <- case_crosswalk[i, ]
+  candidates <- archive_occupations[grepl(mapping$matching_regex, archive_occupations[["O*NET-SOC Code"]]), ]
+  component_rows <- lapply(seq_len(nrow(candidates)), function(j) {
+    soc <- candidates[["O*NET-SOC Code"]][j]
+    values <- archive_rl[archive_rl[["O*NET-SOC Code"]] == soc, ]
+    complete <- nrow(values) == 12L && setequal(values$Category, 1:12) &&
+      !anyNA(values[["Data Value"]]) && !anyDuplicated(values$Category)
+    if (nrow(values)) {
+      categories <- values[, c("O*NET-SOC Code", "Category", "Data Value", "N", "Recommend Suppress", "Date")]
+      categories$census_code <- mapping$census_code
+      case_category_rows[[length(case_category_rows) + 1L]] <<- categories
+    }
+    # Sum education-requirement percentages within SOC; category numbers are labels, not scores to average.
+    data.frame(census_code = mapping$census_code, census_title = mapping$census_title,
+      SOC_equivalence = mapping$SOC_equivalence, ONET_SOC = soc, ONET_title = candidates$Title[j],
+      complete_RL_distribution = complete,
+      BA_share = if (complete) sum(values[["Data Value"]][values$Category >= 6]) else NA_real_,
+      below_BA_share = if (complete) sum(values[["Data Value"]][values$Category <= 5]) else NA_real_,
+      category_total = if (complete) sum(values[["Data Value"]]) else NA_real_,
+      suppressed_RL_rows = if (complete) sum(values[["Recommend Suppress"]] == "Y") else NA_integer_,
+      response_n = if (complete) paste(unique(values$N), collapse = "; ") else NA_character_,
+      observation_dates = if (complete) paste(unique(values$Date), collapse = "; ") else NA_character_)
+  })
+  components <- do.call(rbind, component_rows)
+  observed_components <- components$complete_RL_distribution
+  stopifnot(any(observed_components))
+  # Missing components are omitted from the mean, not assigned zero requirements.
+  components$reconstruction_weight <- ifelse(observed_components, 1 / sum(observed_components), 0)
+  case_component_rows[[i]] <- components
+  supplied_rows <- linkage_audit[linkage_audit$job_code_6m == mapping$census_code &
+    is.finite(linkage_audit$onet_ba_share), ]
+  supplied_share <- unique(supplied_rows$onet_ba_share)
+  stopifnot(length(supplied_share) == 1L)
+  # Equal mean across SOCs with all 12 nonmissing education percentages, to reproduce the supplied group share.
+  # Incomplete SOCs have no fabricated score; this is not employment weighting or a verified optimal rule.
+  reconstructed_share <- mean(components$BA_share[observed_components])
+  case_audit_rows[[i]] <- data.frame(census_code = mapping$census_code, census_title = mapping$census_title,
+    SOC_equivalence = mapping$SOC_equivalence, candidate_SOC_count = nrow(components),
+    observed_RL_SOC_count = sum(observed_components), missing_RL_SOC_count = sum(!observed_components),
+    supplied_BA_share = supplied_share, reconstructed_BA_share = reconstructed_share,
+    supplied_score = 1 - supplied_share / 100, reconstructed_score = 1 - reconstructed_share / 100,
+    mean_raw_below_BA_share = mean(components$below_BA_share[observed_components]),
+    max_component_total_deviation = max(abs(components$category_total[observed_components] - 100)),
+    suppressed_component_rows = sum(components$suppressed_RL_rows[observed_components]),
+    share_difference = reconstructed_share - supplied_share,
+    arithmetic_reproduced = abs(reconstructed_share - supplied_share) < 1e-8,
+    coverage = if (all(observed_components)) "All mapped SOC entries have RL data" else "Incomplete SOC education coverage")
+}
+case_components <- do.call(rbind, case_component_rows)
+case_education_categories <- do.call(rbind, case_category_rows)
+case_score_audit <- do.call(rbind, case_audit_rows)
+stopifnot(all(case_score_audit$arithmetic_reproduced))
+lookup_individual_case <- function(pubids, require_primary = TRUE) {
+  if (anyDuplicated(pubids)) stop("Case PUBIDs must be unique.")
+  ix <- match(pubids, linkage_audit$PUBID)
+  if (anyNA(ix)) stop("PUBID not found: ", paste(pubids[is.na(ix)], collapse = ", "))
+  person <- linkage_audit[ix, ]
+  if (require_primary && any(!person$included_primary)) stop("A requested case is outside the primary sample.")
+  mapped <- match(person$job_code_6m, case_score_audit$census_code)
+  if (anyNA(mapped)) stop("No reviewed Census/SOC case mapping for occupation code(s): ",
+    paste(unique(person$job_code_6m[is.na(mapped)]), collapse = ", "))
+  joined <- cbind(person, case_score_audit[mapped, setdiff(names(case_score_audit), "census_code"), drop = FALSE])
+  joined$definition_check <- ifelse(joined$missing_RL_SOC_count > 0,
+    "Arithmetic reproduced; component coverage incomplete",
+    ifelse(joined$suppressed_component_rows > 0,
+      "Arithmetic reproduced; precision flag present", "Arithmetic reproduced"))
+  rownames(joined) <- NULL
+  joined
+}
+case_person_table <- lookup_individual_case(primary_cases$PUBID)
+case_person_table <- case_person_table[order(case_person_table$onet_ba_share), ]
+case_distribution_table <- data.frame(Category = c("Less than high school", "High school or GED",
+  "Postsecondary certificate", "Some college courses", "Associate's degree", "Bachelor's degree",
+  "Post-baccalaureate certificate", "Master's degree", "Post-master's certificate",
+  "First professional degree", "Doctoral degree", "Postdoctoral training"), check.names = FALSE)
+for (soc in c("29-1031.00", "11-9021.00", "43-3071.00")) {
+  z <- archive_rl[archive_rl[["O*NET-SOC Code"]] == soc, ]
+  label <- switch(soc, "29-1031.00" = "Dietitians (%)", "11-9021.00" = "Construction managers (%)", "43-3071.00" = "Tellers (%)")
+  case_distribution_table[[label]] <- z[["Data Value"]][match(1:12, z$Category)]
+}
+case_distribution_table <- rbind(case_distribution_table,
+  cbind(data.frame(Category = "Sum: below BA (categories 1-5)"), as.data.frame(lapply(case_distribution_table[-1], function(x) sum(x[1:5])), check.names = FALSE)),
+  cbind(data.frame(Category = "Sum: BA or higher (categories 6-12)"), as.data.frame(lapply(case_distribution_table[-1], function(x) sum(x[6:12])), check.names = FALSE)))
+```
+
+```{r score-input-reconciliation, include=FALSE}
+# Compare Excel shares to the provided lookup cache; this does not rebuild the full upstream crosswalk.
+lookup_path <- file.path(resource_dir, "UNDEREMPLOYMENT_VALUES.xlsx")
+source_lookup <- NULL
+lookup_reconciliation <- NULL
+lookup_check_note <- "The supplied Census lookup is unavailable; only selected archive-based case checks can be verified."
+if (file.exists(lookup_path)) {
+  source_lookup <- as.data.frame(readxl::read_excel(lookup_path))
+  source_lookup$census_code <- as.numeric(source_lookup$census_code)
+  stopifnot(!anyDuplicated(source_lookup$census_code))
+  lookup_match <- match(as.numeric(raw$job_code_6m), source_lookup$census_code)
+  supplied <- as.numeric(raw$onet_ba_share)
+  observed <- is.finite(supplied)
+  lookup_reconciliation <- data.frame(
+    PUBID = raw$PUBID[observed],
+    job_code_6m = raw$job_code_6m[observed], workbook_share = supplied[observed],
+    recovered_lookup_share = source_lookup$average_ONET[lookup_match[observed]]
+  )
+  lookup_reconciliation$difference <- with(lookup_reconciliation, workbook_share - recovered_lookup_share)
+
+  matched_lookup <- is.finite(lookup_reconciliation$recovered_lookup_share)
+  lookup_check <- data.frame(
+    records = nrow(lookup_reconciliation), matched = sum(matched_lookup),
+    missing_match = sum(!matched_lookup),
+    max_difference = if (any(matched_lookup)) max(abs(lookup_reconciliation$difference[matched_lookup])) else NA_real_,
+    substantive_differences = sum(abs(lookup_reconciliation$difference[matched_lookup]) >= 1e-8)
+  )
+  lookup_check_note <- if (lookup_check$missing_match == 0 && lookup_check$substantive_differences == 0) {
+    sprintf(
+      "All %d available Excel shares also match the supplied %d-row Census lookup cache within 1e-8 percentage points.",
+      lookup_check$records, nrow(source_lookup)
+    )
+  } else {
+    sprintf(
+      "Lookup comparison: %d of %d matched; %d matched records differ by at least 1e-8 percentage points. These require upstream reconciliation; the model inputs have not been overwritten.",
+      lookup_check$matched, lookup_check$records, lookup_check$substantive_differences
+    )
+  }
+}
+```
+
+```{r case-results}
+# Display six respondent cases; the detailed linkage tables follow below.
+example_table <- data.frame(
+  PUBID = case_person_table$PUBID,
+  `Recorded occupation (Census 2002 code)` = paste0(case_person_table$census_title, " (", sprintf("%04d", case_person_table$job_code_6m), ")"),
+  `Excel BA share (%)` = case_person_table$onet_ba_share,
+  `Rebuilt BA share (%)` = case_person_table$reconstructed_BA_share,
+  `Score: 1-share/100` = case_person_table$score_raw,
+  `SOC entries with data` = case_person_table$observed_RL_SOC_count,
+  `Calculation and coverage` = case_person_table$definition_check, check.names = FALSE
+)
+show_table(example_table, "Selected respondents and their occupational underemployment scores", digits = c(0, 0, 4, 4, 6, 0, 0))
+
+# To inspect in R:
+# View(case_person_table)
+# case_score_audit
+# View(case_components)
+# lookup_individual_case(132)
+```
+
+```{r case-education-distributions}
+# Show the education percentages behind three easy-to-interpret cases.
+show_table(case_distribution_table,
+  "Education requirements behind three of the cases",
+  digits = 2
+)
+# Archive-versus-Excel agreement is explained in the body below.
+```
+
+These examples illustrate how occupational underemployment scores are calculated and checked against the supplied Excel values. All six cases match, although some occupational groups have incomplete education data.
+
+<details>
+<summary>Supporting case tables: source links, SOC coverage, and score arithmetic</summary>
+
+```{r case-link-and-coverage, echo=FALSE}
+# Show the supplied link, all compatible SOC entries, and the arithmetic check.
+crosswalk_display <- data.frame(
+  `Census code` = sprintf("%04d", case_crosswalk$census_code),
+  `Census occupation` = case_crosswalk$census_title, `SOC equivalent` = case_crosswalk$SOC_equivalence,
+  `Source PDF page` = case_crosswalk$PDF_page, check.names = FALSE
+)
+show_table(crosswalk_display, "Published Census-to-SOC links for the selected cases", digits = 0)
+component_display <- data.frame(
+  `Census code` = sprintf("%04d", case_components$census_code),
+  `O*NET SOC` = case_components$ONET_SOC, `O*NET occupation` = case_components$ONET_title,
+  `Complete RL data` = ifelse(case_components$complete_RL_distribution, "Yes", "No"),
+  `BA share (%)` = case_components$BA_share, `Below-BA share (%)` = case_components$below_BA_share,
+  `Reconstruction weight` = case_components$reconstruction_weight,
+  `Precision flags` = case_components$suppressed_RL_rows, check.names = FALSE
+)
+show_table(component_display, "SOC components, coverage, and reconstruction weights", digits = 4)
+case_audit_display <- data.frame(
+  `Census code` = sprintf("%04d", case_score_audit$census_code),
+  `Supplied BA share` = case_score_audit$supplied_BA_share,
+  `Reconstructed BA share` = case_score_audit$reconstructed_BA_share,
+  `Score` = case_score_audit$supplied_score,
+  `Missing RL components` = case_score_audit$missing_RL_SOC_count,
+  `Arithmetic reproduced` = case_score_audit$arithmetic_reproduced, check.names = FALSE
+)
+show_table(case_audit_display, "Score reconstruction and the excluded engineering-manager case", digits = 6)
+```
+
+</details>
+
+# OLS models
+
+A includes education and individual controls. B adds parental schooling,
+and C adds wealth. C remains the main specification. All main fits use the
+same primary respondents and the missing-value rules described above.
+
+```{r model-specification}
+# Define nested models; adding family blocks asks about incremental information.
+formula_0 <- y ~ 1
+formula_A <- y ~ sex + race_ethnicity + region_1997 + birth_cohort + major_group +
+  hs_gpa + asvab_10pct + hs_gpa_missing + asvab_10pct_missing + major_group_missing
+formula_B <- update(formula_A, . ~ . + mother_schooling + father_schooling +
+  mother_schooling_missing + father_schooling_missing)
+formula_C <- update(formula_B, . ~ . + wealth_asinh + wealth_asinh_missing)
+formulas <- list("0" = formula_0, A = formula_A, B = formula_B, C = formula_C)
+model_specifications <- data.frame(
+  model = names(formulas),
+  formula = vapply(formulas, function(f) paste(deparse(f), collapse = " "), character(1))
+)
+
+
+main_variables <- all.vars(delete.response(terms(formula_C)))
+stopifnot(!any(c("PUBID", "onet_ba_share_raw", "score_raw", "underemployment", "job_code_6m") %in% main_variables))
+
+# To inspect in R:
+# formula_C
+```
+
+```{r variable-and-source-dictionaries, include=FALSE}
+# Describe the formulas already defined above; do not add or select predictors.
+documentation_formulas <- formulas
+documentation_variables <- lapply(documentation_formulas, function(f) all.vars(delete.response(terms(f))))
+models_using <- function(v) names(documentation_variables)[vapply(documentation_variables, function(x) v %in% x, logical(1))]
+predictor_row <- function(variable, source, meaning, time, cleaning, units, reason) {
+  data.frame(variable = variable, source = source, meaning = meaning, time = time,
+    cleaning = cleaning, units = units, reason = reason, stringsAsFactors = FALSE)
+}
+predictor_dictionary <- do.call(rbind, list(
+  predictor_row("major_group", "YSCH-21300_6GRP", "Supplied six-group field of study",
+    "Recorded college major; alignment to the target BA remains unverified",
+    "Keep the six declared groups; absent or unrecognized labels become NA",
+    "Category; STEM is the reference", "Fields differ in occupational pathways and degree requirements"),
+  predictor_row("hs_gpa", "TRANS_CRD_GPA_OVERALL", "Credit-weighted overall high-school GPA",
+    "High-school transcript (HSTR); not college GPA",
+    "Codes -1:-9 or outside 0:430 become NA; divide by 100",
+    "GPA points (0-4.3)", "Observed school performance, distinct from field of study and test performance"),
+  predictor_row("asvab_10pct", "ASVAB_MATH_VERBAL_SCORE_PCT", "Age-normed math/verbal composite percentile",
+    "Early CAT-ASVAB measure; XRND derived score; exact individual test date not retained here",
+    "Codes -1:-5 or outside 0:100000 become NA; divide by 1000, then by 10",
+    "10 percentile points", "Early measured cognitive performance; not a measure of innate ability"),
+  predictor_row("sex", "KEY!SEX", "Recorded sex",
+    "1997 baseline", "Map 1=Male and 2=Female; other values become NA",
+    "Category", "Account descriptively for differences in occupational sorting and opportunities"),
+  predictor_row("race_ethnicity", "KEY!RACE_ETHNICITY", "Combined race/ethnicity classification",
+    "1997 baseline", "Map codes 1:4 to the four supplied categories; other values become NA",
+    "Category; non-Black/non-Hispanic does not mean White", "Account for group differences in educational and labor-market context"),
+  predictor_row("region_1997", "CV_CENSUS_REGION", "Baseline Census region of residence",
+    "1997 residence; not the location of the selected job",
+    "Map codes 1:4 to Northeast, North Central, South, West; otherwise NA",
+    "Category", "Capture broad geographic context without claiming to measure job-date local demand"),
+  predictor_row("birth_cohort", "KEY!BDATE_Y", "Year of birth",
+    "Birth year recorded in 1997", "Keep 1980:1984 as factor levels; otherwise NA",
+    "Category", "Account for cohort context; this is not graduation year"),
+  predictor_row("mother_schooling", "CV_HGC_BIO_MOM", "Biological mother's highest grade completed",
+    "1997 baseline", "Keep grades 0:20; codes -1:-5 and out-of-range values, including 95 (ungraded), become NA",
+    "Schooling years", "Add parental educational resources and intergenerational background in B"),
+  predictor_row("father_schooling", "CV_HGC_BIO_DAD", "Biological father's highest grade completed",
+    "1997 baseline", "Keep grades 0:20; codes -1:-5 and out-of-range values, including 95 (ungraded), become NA",
+    "Schooling years", "Add parental educational resources and intergenerational background in B"),
+  predictor_row("wealth_asinh", "CV_HH_NET_WORTH_P", "Parent-reported household net worth",
+    "1997 baseline; supplied topcode at $600,000",
+    "Only exact -1:-5 codes become NA; retain genuine negative wealth; asinh(dollars/10000)",
+    "1 asinh unit; not a constant dollar or percentage change", "Add baseline economic resources beyond parental schooling in C")
+))
+
+# Flags record missingness after cleaning and before imputation, not missing outcomes.
+documentation_flags <- unique(unlist(documentation_variables))
+documentation_flags <- documentation_flags[grepl("_missing$", documentation_flags)]
+for (flag in documentation_flags) {
+  base_variable <- sub("_missing$", "", flag)
+  parent <- predictor_dictionary[match(base_variable, predictor_dictionary$variable), ]
+  stopifnot(nrow(parent) == 1L, !is.na(parent$variable))
+  predictor_dictionary <- rbind(predictor_dictionary, predictor_row(flag, parent$source,
+    paste("Originally missing:", parent$meaning), parent$time,
+    paste0("Derived from cleaned ", base_variable, ": 1 if NA before imputation, otherwise 0"),
+    "0/1; reference 0 = observed source",
+    "Retain a level difference for missing-source records under single imputation; does not recover their values"))
+}
+predictor_dictionary$models <- vapply(predictor_dictionary$variable, function(v) paste(models_using(v), collapse = ", "), character(1))
+stopifnot(!anyDuplicated(predictor_dictionary$variable),
+  setequal(predictor_dictionary$variable, unique(unlist(documentation_variables))),
+  all(predictor_dictionary$source %in% names(raw)))
+
+training_variable_table <- function(variables) {
+  z <- predictor_dictionary[match(variables, predictor_dictionary$variable), ]
+  reference <- vapply(z$variable, function(v) {
+    if (is.factor(analysis_data[[v]])) paste0("; reference: ", levels(analysis_data[[v]])[1]) else ""
+  }, character(1))
+  data.frame(Variable = z$variable, Source = z$source, Meaning = z$meaning,
+    `Measurement time` = z$time, `Cleaning and transformation` = z$cleaning,
+    `Units and reference` = paste0(z$units, reference), `Inclusion rationale` = z$reason,
+    check.names = FALSE)
+}
+
+# Read definitions directly from the supplied codebook and selected-variable list.
+read_source_dictionary <- function(path) {
+  lines <- readLines(path, warn = FALSE)
+  start <- grep("^[A-Z][0-9]{5}\\.[0-9]{2}[[:space:]]+\\[", lines)
+  if (!length(start)) stop("Unrecognized source codebook: ", path)
+  finish <- c(start[-1] - 1L, length(lines))
+  do.call(rbind, lapply(seq_along(start), function(i) {
+    header <- lines[start[i]]
+    body <- trimws(lines[seq.int(start[i] + 1L, finish[i])])
+    body <- body[nzchar(body) & !grepl("^(PRIMARY|SECONDARY|TERTIARY) VARIABLE$", body)]
+    data.frame(field = sub("^.*\\[([^]]+)\\].*$", "\\1", header),
+      reference = sub("[[:space:]].*$", "", header),
+      survey_year = sub("^.*Survey Year:[[:space:]]*", "", header),
+      meaning = if (length(body)) body[1] else "Definition not confirmed in source codebook",
+      stringsAsFactors = FALSE)
+  }))
+}
+source_dictionary <- read_source_dictionary(file.path(data_dir, "BEst_new_ideas_3(1).cdb"))
+source_selection <- read.csv(file.path(data_dir, "BEst_new_ideas_3(1).NLSY97"),
+  header = FALSE, col.names = c("field", "survey_year"), colClasses = "character", stringsAsFactors = FALSE)
+
+source_hits <- function(field) {
+  root <- sub("_(when_18|age_used|2013|2015)$", "", field)
+  hit <- source_dictionary[source_dictionary$field == root, , drop = FALSE]
+  if (grepl("_(2013|2015)$", field)) hit <- hit[hit$survey_year == sub("^.*_", "", field), , drop = FALSE]
+  hit
+}
+source_purpose <- function(field) {
+  if (field %in% c("CV_INCOME_GROSS_YR_when_18", "CV_HH_SIZE_when_18", "AGE_USED", "SURVEY_YEAR_USED"))
+    return(c("Outside current variable blocks",
+      "Household/selection source retained in the directory only; not cleaned or used by the active models"))
+  if (field == "PUBID") return(c("Identification", "Join/check respondents; identifiers are not regressors"))
+  if (field == "CVC_HIGHEST_DEGREE_EVER") return(c("Sample selection", "Highest-ever BA eligibility; not a baseline explanatory predictor"))
+  if (field %in% c("onet_ba_share", "job_code_6m")) return(c("Outcome construction/verification",
+    "The supplied share defines Y and binary labels; the job code identifies the occupation, not a predictor"))
+  if (field %in% c("underemployment", "underemployment_threshold")) return(c("Legacy outcome reference",
+    "Current binary labels are rebuilt from onet_ba_share; these cached fields are not estimation inputs"))
+  if (field == "YSCH-21300_LABEL") return(c("Case annotation",
+    "The supplied six-group major field enters the models; the original-label mapping still requires upstream documentation"))
+  if (field == "AGE18_STATUS") return(c("Definition pending",
+    "Workbook age-selection status: category meanings and selection program have not been supplied"))
+  if (field == "CVC_WKSWK_TEEN2") return(c("Descriptive; timing unverified",
+    "Teen work is summarized only; the age-14-19 window is not verified to end before each outcome"))
+  if (field == "CVC_HH_NET_WORTH_20") return(c("Timing/construct unverified",
+    "Age-20 household wealth is not interchangeable with baseline parent wealth; outcome-relative timing needs review"))
+  if (field == "CV_ESR") return(c("Timing/construct unverified",
+    "The 2000 employment state is not confirmed to describe the selected six-month job"))
+  if (field %in% c("KEY!RACE", "KEY!ETHNICITY")) return(c("Alternative coding not used",
+    "The current models use combined KEY!RACE_ETHNICITY; component codes are not added alongside it"))
+  if (field == "KEY!BDATE_M") return(c("Outside current scope", "Birth-year categories describe cohort context; birth-month effects are not examined"))
+  if (field == "CV_SAMPLE_TYPE") return(c("Survey-design context",
+    "Estimates remain unweighted; this sample-type field is not a substitute for survey weights and design information"))
+  if (grepl("^YTEL|^YSAQ-GRIT|^YSAQF|^YDOM", field)) return(c("Potentially post-outcome measurement",
+    "The documented interview may follow the selected job; person-level timing must be established before adjustment"))
+  if (grepl("^CVC_", field)) return(c("Cumulative timing/scope pending",
+    "Cumulative attainment, assistance, tests or certificates may incorporate later information; their window is not aligned to the outcome"))
+  if (grepl("_age_used$", field)) return(c("Selection helper; definition pending",
+    "Age helper for an unused family-process measure; the variable-specific selection rule is unverified"))
+  if (grepl("^TRANS_|^ASVAB_AVG", field)) return(c("Alternative academic measure",
+    "Overall transcript GPA and the math/verbal composite are retained; subject-specific or differently defined measures are outside these blocks"))
+  if (grepl("^FP_", field)) return(c("Family-process extension not included",
+    "Family routines, relationships or behavior are different constructs from schooling/wealth; scales, universes and selected timing need review"))
+  if (grepl("^P[2-5]-|^PC", field)) return(c("Other parent/youth context",
+    "Parental history, health, expectations or asset components are outside the current incremental schooling/wealth question; coding not separately reviewed"))
+  if (grepl("^YSAQ-|^YEXP-|^YPRS-|^YTIM-|^YHEA-|^YINF-|^YSCH-", field)) return(c("Outside current variable blocks",
+    "Behavior, expectations, peers, time use or school climate are not included in the current question; no importance or significance screening was performed"))
+  c("Not yet included; definition/scope review needed",
+    "Not in the current formulas; coding, measurement timing and a substantive rationale must be checked before use")
+}
+
+source_catalog <- do.call(rbind, lapply(names(raw), function(field) {
+  hit <- source_hits(field)
+  root <- sub("_(when_18|age_used|2013|2015)$", "", field)
+  selected_years <- unique(source_selection$survey_year[source_selection$field == root])
+  years <- unique(hit$survey_year)
+  meaning <- if (nrow(hit)) paste(unique(hit$meaning), collapse = "; ") else "Definition not confirmed in the supplied codebook"
+  time <- if (length(years)) paste(years, collapse = ", ") else "Measurement time not confirmed"
+  if (identical(years, "XRND")) time <- "XRND cumulative/derived measure; not a single interview year"
+  if (identical(years, "HSTR")) time <- "HSTR: high-school transcript period; extraction date does not identify the outcome date"
+  if (grepl("_when_18$", field)) time <- paste0("Age-selected from candidate surveys ", paste(years, collapse = ", "), "; exact age/rule not established by the suffix")
+  if (grepl("_age_used$", field)) {
+    meaning <- paste0("Selected interview age for: ", meaning, " (helper meaning inferred from the suffix)")
+    time <- paste0("Derived age helper; underlying candidate surveys ", paste(years, collapse = ", "), "; selection code not supplied")
+  }
+  purpose <- source_purpose(field)
+  used <- predictor_dictionary[predictor_dictionary$source == field, , drop = FALSE]
+  model_names <- names(documentation_variables)[vapply(documentation_variables, function(v) any(v %in% used$variable), logical(1))]
+  entered <- if (length(model_names)) "Yes, via the documented analysis variable(s)" else "No regressor"
+  models <- if (length(model_names)) paste(model_names, collapse = ", ") else "--"
+  processing <- "Not separately cleaned; catalog only"
+  if (nrow(used)) {
+    main <- used[!grepl("_missing$", used$variable), , drop = FALSE]
+    meaning <- paste(unique(main$meaning), collapse = "; ")
+    time <- paste(unique(main$time), collapse = "; ")
+    purpose <- c(paste0("Predictor source: ", paste(used$variable, collapse = ", ")),
+      "Included through these analysis variables; the raw source is not an additional regressor")
+    processing <- "Selected source cleaned/transformed as documented; imputation is training-fold only in CV"
+  }
+  if (field == "PUBID") processing <- "ID uniqueness and missingness checked; not recoded"
+  if (field == "CVC_HIGHEST_DEGREE_EVER") processing <- "Codes cleaned to 0:7; used for eligibility, not imputed"
+  if (field == "CVC_WKSWK_TEEN2") processing <- "Cleaned to 0:314 weeks for description only; not a predictor"
+  if (field == "onet_ba_share") {
+    meaning <- "Supplied Census-linked BA-or-higher occupational requirement share (%)"
+    time <- "Assigned occupation link; cases reproduce O*NET 15.0 (June 2010); full upstream timing/version unverified"
+    processing <- "Raw share retained; finite/range checks define the outcome sample; never imputed"
+  }
+  if (field == "job_code_6m") {
+    meaning <- "Supplied Census occupation code for the nominal six-month job"
+    time <- "Intended six months after BA; original job-selection program not supplied"
+    processing <- "Retained for consistency and case checks; original job selection not reconstructed"
+  }
+  if (field == "YSCH-21300_LABEL") {
+    meaning <- "Supplied original college-major label"
+    time <- "Original major/date and alignment to target BA unverified"
+  }
+  if (field == "AGE18_STATUS") meaning <- "Supplied age-selection status; category definitions unconfirmed"
+  if (field == "AGE_USED") meaning <- "Supplied selected-interview age helper; original selection rule unconfirmed"
+  if (field == "SURVEY_YEAR_USED") meaning <- "Supplied selected-interview year helper; original selection rule unconfirmed"
+  if (field == "underemployment") meaning <- "Supplied legacy binary underemployment label; current labels are independently rebuilt"
+  if (field == "underemployment_threshold") meaning <- "Supplied legacy threshold/reference field; units/coding unconfirmed and unused"
+  evidence <- if (nrow(hit)) paste0("cdb: ", paste(unique(hit$reference), collapse = ", ")) else "Workbook/current code; no direct cdb entry"
+  if (length(selected_years)) evidence <- paste0(evidence, "; selection list: ", paste(selected_years, collapse = ", "))
+  data.frame(Field = field, Meaning = meaning, `Measurement time` = time, `Current use` = purpose[1],
+    `Regressor source?` = entered, Models = models, `Inclusion or non-inclusion reason` = purpose[2],
+    `Processing status` = processing, Evidence = evidence, check.names = FALSE)
+}))
+stopifnot(nrow(source_catalog) == ncol(raw), identical(source_catalog$Field, names(raw)),
+  !anyDuplicated(source_catalog$Field), !anyNA(source_catalog))
+```
+
+## Variable choice and model blocks
+
+Model C is the main conditional-association specification because it contains both family blocks of interest.
+
+Comparisons 0/A/B/C ask how much information those blocks add.
+
+Parental schooling enters B and baseline parent-reported wealth enters C to
+separate educational and economic family information. Conditional on education,
+major and measured ability, their coefficients and CV changes describe extra
+conditional association and prediction. They do not measure the total influence
+of family background, which may also operate through the variables controlled.
+
+```{r model-block-table, echo=FALSE}
+# Describe the existing formulas, including their auxiliary missingness terms.
+model_blocks <- data.frame(
+  Model = names(documentation_formulas),
+  Role = c(
+    "Prediction benchmark", "Baseline comparison", "Parental-education increment",
+    "Main model"
+  ),
+  `Predictor block` = c(
+    "Intercept only",
+    "Major, GPA, ASVAB; sex, race/ethnicity, 1997 region, birth cohort; three missingness flags",
+    "A + mother's and father's schooling + their two missingness flags",
+    "B + baseline transformed wealth + its missingness flag"
+  ),
+  `Research question` = c(
+    "How well does the training mean predict without individual information?",
+    "What do education, measured ability and individual context explain or predict?",
+    "Does parental schooling add information beyond A?",
+    "Does wealth add information beyond B, and does the full family block improve on A?"
+  ),
+  `Distinct predictor variables` = vapply(documentation_variables, length, integer(1)),
+  check.names = FALSE
+)
+show_table(model_blocks, "Model construction and the question behind each comparison", digits = 0)
+```
+
+The counts treat a factor as one variable and include missingness indicators;
+they are not counts of dummy coefficients. All four are OLS specifications.
+The supplemental logit analysis uses the same 0/A/B/C blocks.
+
+### Variables actually used in C
+
+The table follows the Model C formula, including missingness indicators.
+The listed reference groups are those used in the full-sample fit.
+
+<div style="overflow-x:auto;">
+
+```{r model-C-variable-guide, echo=FALSE}
+# Display every analysis variable in C, including all six missingness indicators.
+model_C_variable_guide <- training_variable_table(documentation_variables$C)
+show_table(model_C_variable_guide, "Model C: sources, timing, processing, units, references and rationale")
+```
+
+</div>
+
+### Other fields in the workbook
+
+The directory explains why other fields are not used, including their roles as IDs or outcome inputs, overlap with selected predictors, or unresolved timing and definitions. No automated or p-value screening was used, and exclusion does not mean a variable is unimportant.
+
+<details>
+<summary>All `r ncol(raw)` source fields</summary>
+
+This directory summarizes the imported fields using the supplied documentation.
+The Processing column distinguishes cleaned fields from those listed for reference.
+Models identifies predictor use; the occupational share defines the outcome.
+Unverified definitions and timing remain marked.
+
+<div style="overflow-x:auto;">
+
+```{r all-imported-fields, echo=FALSE}
+# Show all imported fields; do not clean or introduce unused sources into the models.
+show_table(source_catalog, "All imported source fields: definitions, timing, current use and inclusion decisions")
+
+# To inspect or filter the same directory in R:
+# View(source_catalog)
+# subset(source_catalog,`Regressor source?`=="No regressor")
+```
+
+</div>
+
+</details>
+
+```{r model-functions, include=FALSE}
+# Estimate imputation values and factor levels from train only, then apply to test.
+prepare_pair <- function(training_data, validation_data, predictor_names) {
+  training_copy <- training_data
+  validation_copy <- validation_data
+  imputation_records <- list()
+  for (predictor_name in predictor_names) {
+    training_values <- training_copy[[predictor_name]]
+    validation_values <- validation_copy[[predictor_name]]
+    if (is.factor(training_values) || is.character(training_values)) {
+      observed_categories <- unique(as.character(training_values[!is.na(training_values)]))
+      training_levels <- if (is.factor(training_values)) levels(training_values)[levels(training_values) %in% observed_categories] else sort(observed_categories)
+      if (!length(training_levels)) stop("Entire categorical training predictor missing: ", predictor_name)
+      category_counts <- table(factor(as.character(training_values), levels = training_levels))
+      # Fill categories with the training mode, not a numeric mean of category codes.
+      most_common_category <- training_levels[which.max(category_counts)]
+      unseen_validation_category <- !is.na(validation_values) & !(as.character(validation_values) %in% training_levels)
+      training_categories <- as.character(training_values)
+      validation_categories <- as.character(validation_values)
+      training_categories[is.na(training_categories)] <- most_common_category
+      validation_categories[is.na(validation_categories) | !(validation_categories %in% training_levels)] <- most_common_category
+      training_copy[[predictor_name]] <- factor(training_categories, levels = training_levels)
+      validation_copy[[predictor_name]] <- factor(validation_categories, levels = training_levels)
+      imputation_records[[predictor_name]] <- data.frame(variable = predictor_name, kind = "categorical", impute_value = most_common_category, unseen_validation = sum(unseen_validation_category))
+    } else {
+      # Fill numeric gaps with the training median; no validation outcome/value sets this parameter.
+      training_median <- median(training_values, na.rm = TRUE)
+      if (!is.finite(training_median)) stop("Entire numeric training predictor missing: ", predictor_name)
+      training_values[is.na(training_values)] <- training_median
+      validation_values[is.na(validation_values)] <- training_median
+      training_copy[[predictor_name]] <- training_values
+      validation_copy[[predictor_name]] <- validation_values
+      imputation_records[[predictor_name]] <- data.frame(variable = predictor_name, kind = "numeric", impute_value = as.character(training_median), unseen_validation = 0)
+    }
+  }
+  list(train = training_copy, test = validation_copy, audit = if (length(imputation_records)) do.call(rbind, imputation_records) else data.frame())
+}
+# Build predictions from the estimable columns; this preserves behavior in rare rank-deficient folds.
+predict_linear <- function(fitted_model, new_data) {
+  design_matrix <- model.matrix(delete.response(terms(fitted_model)),
+    data = new_data,
+    contrasts.arg = fitted_model$contrasts, xlev = fitted_model$xlevels
+  )
+  estimated_coefficients <- coef(fitted_model)
+  estimable_coefficients <- !is.na(estimated_coefficients)
+  as.numeric(design_matrix[, names(estimated_coefficients)[estimable_coefficients], drop = FALSE] %*% estimated_coefficients[estimable_coefficients])
+}
+# Conventional lm standard errors with residual-df Student-t intervals.
+ols_coefficient_table <- function(fitted_model, model_name) {
+  coefficient_summary <- coef(summary(fitted_model))
+  critical_t_value <- qt(.975, df.residual(fitted_model))
+  coefficient_estimates <- coefficient_summary[, "Estimate"]
+  standard_errors <- coefficient_summary[, "Std. Error"]
+  data.frame(
+    model = model_name,
+    term = rownames(coefficient_summary),
+    estimate = as.numeric(coefficient_estimates),
+    std_error = as.numeric(standard_errors),
+    statistic = as.numeric(coefficient_summary[, "t value"]),
+    lower_95 = as.numeric(coefficient_estimates - critical_t_value * standard_errors),
+    upper_95 = as.numeric(coefficient_estimates + critical_t_value * standard_errors),
+    p_value = as.numeric(coefficient_summary[, "Pr(>|t|)"]),
+    n = nobs(fitted_model),
+    row.names = NULL
+  )
+}
+# Training RMSE uses mean squared residuals (SSE/n); this is not the coefficient-SE calculation.
+fit_summary_row <- function(fitted_model, model_name) {
+  model_summary <- summary(fitted_model)
+  fitted_values <- fitted(fitted_model)
+  data.frame(
+    model = model_name, n = nobs(fitted_model), estimated_parameters = fitted_model$rank,
+    r_squared = model_summary$r.squared, adjusted_r_squared = model_summary$adj.r.squared,
+    training_RMSE = sqrt(mean(residuals(fitted_model)^2)), fitted_outside_0_1 = sum(fitted_values < 0 | fitted_values > 1)
+  )
+}
+```
+
+```{r fit-ols}
+# Fit 0/A/B/C on the common sample; this full-sample imputation is not CV input.
+final_prepared <- prepare_pair(analysis_data, analysis_data, main_variables)
+# An intercept-only OLS fit predicts mean(y), the constant minimizing training squared error.
+model_0 <- lm(formula_0, data = final_prepared$train, na.action = na.fail)
+model_A <- lm(formula_A, data = final_prepared$train, na.action = na.fail)
+model_B <- lm(formula_B, data = final_prepared$train, na.action = na.fail)
+model_C <- lm(formula_C, data = final_prepared$train, na.action = na.fail)
+models <- list("0" = model_0, A = model_A, B = model_B, C = model_C)
+stopifnot(all(vapply(models, nobs, numeric(1)) == nrow(analysis_data)))
+ols_coefficients <- rbind(
+  ols_coefficient_table(model_0, "0"),
+  ols_coefficient_table(model_A, "A"),
+  ols_coefficient_table(model_B, "B"),
+  ols_coefficient_table(model_C, "C")
+)
+ols_model_summary <- rbind(
+  fit_summary_row(model_0, "0"), fit_summary_row(model_A, "A"),
+  fit_summary_row(model_B, "B"), fit_summary_row(model_C, "C")
+)
+
+# To inspect in R:
+# summary(model_A)
+# summary(model_B)
+# summary(model_C)
+# confint(model_C)
+```
+
+The table reports ordinary OLS coefficients with conventional standard
+errors and 95% t intervals. Major coefficients compare each group with STEM,
+holding the other predictors fixed.
+
+```{r ols-results}
+# Display model fit and the substantive A/B/C coefficients.
+ols_paper_table <- data.frame(Variable = substantive_labels, check.names = FALSE)
+for (nm in c("A", "B", "C")) {
+  z <- ols_coefficients[ols_coefficients$model == nm, ]
+  ix <- match(substantive_terms, z$term)
+  ols_paper_table[[nm]] <- ifelse(is.na(ix), "--",
+    sprintf("%.3f [%.3f, %.3f]", z$estimate[ix], z$lower_95[ix], z$upper_95[ix])
+  )
+}
+
+
+# Training fit is displayed together with held-out performance in the CV section.
+show_table(ols_paper_table, "Selected OLS coefficients and 95% t intervals")
+```
+
+<details>
+<summary>Complete Model C table, including controls and missingness indicators</summary>
+
+```{r full-model-C, echo=FALSE}
+# Display all fitted terms; this does not refit the model.
+z <- ols_coefficients[ols_coefficients$model == "C", ]
+full_C <- data.frame(
+  `Predictor or contrast` = coefficient_label(z$term), Estimate = z$estimate, `Conventional SE` = z$std_error,
+  `Lower 95%` = z$lower_95, `Upper 95%` = z$upper_95, `p value` = z$p_value, check.names = FALSE
+)
+show_table(full_C, "Complete Model C coefficients and conventional uncertainty", digits = 4)
+```
+
+</details>
+
+```{r summary-coverage, include=FALSE}
+# Check that every modeled predictor has a descriptive summary above.
+model_variable_roles <- unique(do.call(rbind, lapply(names(formulas), function(nm) {
+  f <- formulas[[nm]]
+  vars <- all.vars(delete.response(terms(f)))
+  if (!length(vars)) return(NULL)
+  data.frame(model = nm, variable = vars)
+})))
+summary_coverage <- do.call(rbind, lapply(unique(model_variable_roles$variable), function(v) {
+  location <- if (v %in% names(flag_labels)) "Missingness indicators" else
+    if (v %in% names(factor_labels)) "Categorical variables" else "Numeric variables before imputation"
+  data.frame(variable = v, models = paste(model_variable_roles$model[model_variable_roles$variable == v], collapse = ", "),
+    summary_location = location, covered = v %in% c(names(numeric_labels), names(factor_labels), names(flag_labels)))
+}))
+stopifnot(all(summary_coverage$covered),
+  all(numeric_descriptives$n + numeric_descriptives$missing == nrow(analysis_data)),
+  all(vapply(split(categorical_descriptives$n, categorical_descriptives$variable), sum, numeric(1)) == nrow(analysis_data)))
+```
+
+In the education plot, GPA is per grade point and ASVAB per ten percentile
+points; majors are compared with STEM.
+
+```{r education-coefficients, fig.width=11, fig.height=6, fig.cap="Model C education and ability contrasts with conventional 95% t intervals"}
+# Plot Model C major, GPA, and ASVAB estimates with conventional t intervals.
+education_terms <- c(
+  "major_groupBusiness & Economics",
+  "major_groupSocial Sciences & Humanities", "major_groupArts & Communications",
+  "major_groupEducation", "major_groupOther", "hs_gpa", "asvab_10pct"
+)
+model_C_education <- ols_coefficients[ols_coefficients$model == "C", ]
+model_C_education <- model_C_education[match(education_terms, model_C_education$term), ]
+stopifnot(
+  identical(model_C_education$term, education_terms),
+  all(is.finite(model_C_education$estimate)),
+  all(is.finite(model_C_education$lower_95)), all(is.finite(model_C_education$upper_95))
+)
+model_C_education$contrast <- coefficient_label(model_C_education$term)
+
+saved_plot_settings <- par(no.readonly = TRUE)
+vertical_positions <- c(8, 7, 6, 5, 4, 2, 1)
+axis_limits <- range(c(0, model_C_education$lower_95, model_C_education$upper_95))
+axis_padding <- max(diff(axis_limits) * .10, .005)
+par(mar = c(5, 18.5, 4.2, 1))
+plot(model_C_education$estimate, vertical_positions,
+  type = "n", yaxt = "n", ylab = "",
+  xlim = axis_limits + c(-axis_padding, axis_padding), ylim = c(.4, 8.6), bty = "l",
+  xlab = "Adjusted difference in continuous occupational\nunderemployment score",
+  main = "Model C: education and measured ability"
+)
+mtext(paste0(
+  "n = ", format(nrow(analysis_data), big.mark = ",", trim = TRUE),
+  "; 95% conventional t intervals"
+), side = 3, line = .5, cex = .82)
+abline(v = 0, lty = "dashed", col = "gray")
+abline(h = 3, lty = "dotted", col = "lightgray")
+arrows(model_C_education$lower_95, vertical_positions, model_C_education$upper_95, vertical_positions,
+  angle = 90, code = 3, length = .05, col = "cadetblue", lwd = 2
+)
+points(model_C_education$estimate, vertical_positions, pch = 19, col = "steelblue", cex = 1.05)
+axis(2, at = vertical_positions, labels = model_C_education$contrast, las = 1, cex.axis = .82)
+par(saved_plot_settings)
+```
+
+The family plot rescales C's coefficients to four extra schooling years for
+either parent and the observed wealth interquartile range. Wealth uses
+`asinh(dollars/10,000)`, retaining zero and negative values while compressing
+large amounts. Its interquartile range is on this transformed scale.
+
+```{r family-coefficients, fig.width=9, fig.height=4.5, fig.cap="Model C family contrasts with conventional 95% t intervals"}
+# Plot interpretable family contrasts from the same Model C fit.
+family_terms <- c("mother_schooling", "father_schooling", "wealth_asinh")
+family_scale <- c(4, 4, IQR(analysis_data$wealth_asinh, na.rm = TRUE))
+family_coefficient_rows <- ols_coefficients[ols_coefficients$model == "C", ]
+family_coefficient_rows <- family_coefficient_rows[match(family_terms, family_coefficient_rows$term), ]
+scaled_estimates <- family_coefficient_rows$estimate * family_scale
+lower_confidence_limits <- family_coefficient_rows$lower_95 * family_scale
+upper_confidence_limits <- family_coefficient_rows$upper_95 * family_scale
+axis_limits <- range(c(0, lower_confidence_limits, upper_confidence_limits))
+axis_padding <- max(diff(axis_limits) * .12, .001)
+saved_plot_settings <- par(mar = c(5, 13, 3, 1))
+plot(scaled_estimates, 3:1,
+  pch = 19, yaxt = "n", ylab = "", xlim = axis_limits + c(-axis_padding, axis_padding), ylim = c(.5, 3.5),
+  xlab = "Conditional difference in continuous occupational\nunderemployment score", col = "steelblue", main = "Family-background contrasts"
+)
+axis(2, at = 3:1, labels = c("Mother: +4 schooling years", "Father: +4 schooling years", "Wealth: observed IQR"), las = 1, cex.axis = .8)
+arrows(lower_confidence_limits, 3:1, upper_confidence_limits, 3:1, angle = 90, code = 3, length = .05, col = "cadetblue", lwd = 2)
+abline(v = 0, lty = "dashed", col = "gray")
+par(saved_plot_settings)
+```
+
+In Model C, social sciences/humanities and arts/communications have scores
+`r fmt(coefficient_value('major_groupSocial Sciences & Humanities'),4)` and
+`r fmt(coefficient_value('major_groupArts & Communications'),4)` higher than
+STEM after adjustment. Both intervals are above zero. Business/economics
+and education have intervals spanning zero; Other combines few, diverse majors.
+
+The GPA estimate is `r fmt(coefficient_value('hs_gpa'),4)` per grade point.
+GPA, ASVAB, and the three family coefficients have intervals spanning zero,
+so their conditional associations remain uncertain. This does not establish
+that they have no influence. The plots show adjusted differences; the earlier
+boxplots show unadjusted distributions.
+
+The joint F tests check the additions of parental schooling (B versus A),
+wealth (C versus B), and both family blocks (C versus A).
+
+```{r family-tests}
+# Test the nested family blocks using conventional partial F tests.
+partial_f <- function(smaller_model, larger_model, comparison_label) {
+  stopifnot(
+    nobs(smaller_model) == nobs(larger_model),
+    identical(rownames(model.frame(smaller_model)), rownames(model.frame(larger_model))),
+    identical(model.response(model.frame(smaller_model)), model.response(model.frame(larger_model)))
+  )
+  model_comparison <- anova(smaller_model, larger_model)
+  data.frame(
+    comparison = comparison_label, df_added = model_comparison$Df[2],
+    residual_df = df.residual(larger_model), F = model_comparison$F[2], p_value = model_comparison$`Pr(>F)`[2]
+  )
+}
+joint_family_tests <- rbind(
+  partial_f(model_A, model_B, "B vs A: parental schooling and its missing flags"),
+  partial_f(model_B, model_C, "C vs B: wealth and its missing flag"),
+  partial_f(model_A, model_C, "C vs A: all family terms, including missing flags")
+)
+restricted_formula <- update(formula_C, . ~ . - mother_schooling - father_schooling - wealth_asinh)
+restricted_fit <- lm(restricted_formula, data = final_prepared$train, na.action = na.fail)
+joint_family_tests <- rbind(
+  joint_family_tests,
+  partial_f(restricted_fit, model_C, "Three resource coefficients, conditional on missing flags")
+)
+
+family_block_test <- joint_family_tests[grepl("C vs A", joint_family_tests$comparison), ]
+
+show_table(joint_family_tests, "Joint tests of the family variables", digits = 5)
+
+# To inspect in R:
+# joint_family_tests
+```
+
+The first three comparisons include the added missingness indicators.
+The last tests only the three family coefficients, keeping those indicators.
+For C versus A, F(`r family_block_test$df_added`, `r family_block_test$residual_df`)
+= `r fmt(family_block_test$F,3)`, p = `r fmtp(family_block_test$p_value)`:
+there is limited evidence of additional conditional association. Prediction
+is evaluated separately below.
+
+# Cross-validation
+
+We use five-fold cross-validation, repeated five times, to predict respondents
+excluded from each fit. All models share folds; imputation uses training
+respondents only.
+
+Model 0 predicts the training-fold mean, minimizing training squared error.
+A median minimizes absolute error instead; we keep the OLS benchmark throughout.
+
+Within each repetition, we pool held-out predictions to calculate RMSE
+(root mean squared error), MAE (mean absolute error), and CV R-squared
+(`1 - SSE(model)/SSE(0)`). Lower errors and higher R-squared are better.
+We average the five repetition-level metrics; ranges describe split
+sensitivity, not confidence intervals or new independent samples.
+
+```{r cv-functions, include=FALSE}
+# Define deterministic shared folds and training-only preprocessing for validation.
+# Keep the original deterministic generator so every person stays in the same folds.
+make_folds <- function(number_of_people, seed, number_of_folds) {
+  generator_state <- as.double(seed)
+  sorting_values <- numeric(number_of_people)
+  for (person_index in seq_len(number_of_people)) {
+    generator_state <- (generator_state * 48271) %% 2147483647
+    sorting_values[person_index] <- generator_state
+  }
+  fold_number <- integer(number_of_people)
+  fold_number[order(sorting_values, method = "radix")] <- rep(seq_len(number_of_folds), length.out = number_of_people)
+  fold_number
+}
+cross_validate <- function(input_data, model_formulas, number_of_repeats = n_repeats, number_of_folds = n_folds, seed = cv_seed) {
+  if (nrow(input_data) <= number_of_folds || number_of_folds < 2 || number_of_repeats < 1) stop("Invalid cross-validation dimensions.")
+  prediction_rows <- list()
+  assignments <- list()
+  preprocessing <- list()
+  prediction_row_number <- 0L
+  preprocessing_row_number <- 0L
+  for (repeat_number in seq_len(number_of_repeats)) {
+    fold <- make_folds(nrow(input_data), seed + 1009 * repeat_number, number_of_folds)
+    assignments[[repeat_number]] <- data.frame(PUBID = input_data$PUBID, repeat_id = repeat_number, fold = fold)
+    for (fold_number in seq_len(number_of_folds)) {
+      training_data <- input_data[fold != fold_number, , drop = FALSE]
+      validation_data <- input_data[fold == fold_number, , drop = FALSE]
+      for (model_name in names(model_formulas)) {
+        predictor_names <- all.vars(delete.response(terms(model_formulas[[model_name]])))
+        prepared_data <- prepare_pair(training_data, validation_data, predictor_names)
+        # For model 0 this intercept is mean(train$y); held-out outcomes never set it.
+        fitted_model <- lm(model_formulas[[model_name]], data = prepared_data$train, na.action = na.fail)
+        held_out_predictions <- predict_linear(fitted_model, prepared_data$test)
+        if (any(!is.finite(held_out_predictions))) stop("Nonfinite validation prediction.")
+        prediction_row_number <- prediction_row_number + 1L
+        prediction_rows[[prediction_row_number]] <- data.frame(
+          PUBID = validation_data$PUBID, repeat_id = repeat_number, fold = fold_number,
+          model = model_name, actual = validation_data$y, predicted = held_out_predictions
+        )
+        if (nrow(prepared_data$audit)) {
+          preprocessing_row_number <- preprocessing_row_number + 1L
+          preprocessing[[preprocessing_row_number]] <- cbind(repeat_id = repeat_number, fold = fold_number, model = model_name, prepared_data$audit)
+        }
+      }
+    }
+  }
+  predictions <- do.call(rbind, prediction_rows)
+  metric_rows <- list()
+  metric_row_number <- 0L
+  for (repeat_number in seq_len(number_of_repeats)) {
+    baseline <- predictions[predictions$repeat_id == repeat_number & predictions$model == "0", ]
+    baseline <- baseline[order(baseline$PUBID), ]
+    # Negative CV R2 means greater squared error than the training-mean baseline.
+    benchmark_squared_error <- sum((baseline$actual - baseline$predicted)^2)
+    for (model_name in names(model_formulas)) {
+      model_prediction_rows <- predictions[predictions$repeat_id == repeat_number & predictions$model == model_name, ]
+      model_prediction_rows <- model_prediction_rows[order(model_prediction_rows$PUBID), ]
+      stopifnot(identical(model_prediction_rows$PUBID, baseline$PUBID), !anyDuplicated(model_prediction_rows$PUBID))
+      # One prediction per person per repetition: average person-level losses, then take sqrt for RMSE.
+      prediction_errors <- model_prediction_rows$actual - model_prediction_rows$predicted
+      metric_row_number <- metric_row_number + 1L
+      metric_rows[[metric_row_number]] <- data.frame(
+        model = model_name, repeat_id = repeat_number, n = nrow(model_prediction_rows), RMSE = sqrt(mean(prediction_errors^2)),
+        MAE = mean(abs(prediction_errors)), cv_R2_vs_training_mean = 1 - sum(prediction_errors^2) / benchmark_squared_error,
+        predicted_outside_0_1 = sum(model_prediction_rows$predicted < 0 | model_prediction_rows$predicted > 1)
+      )
+    }
+  }
+  by_repeat <- do.call(rbind, metric_rows)
+  # Equal mean of repetition-level metrics summarizes split sensitivity; do not choose the best repeat.
+  summary_rows <- list()
+  for (model_name in names(model_formulas)) {
+    model_prediction_rows <- by_repeat[by_repeat$model == model_name, ]
+    summary_rows[[length(summary_rows) + 1L]] <- data.frame(
+      model = model_name, n = model_prediction_rows$n[1], mean_RMSE = mean(model_prediction_rows$RMSE), min_RMSE = min(model_prediction_rows$RMSE), max_RMSE = max(model_prediction_rows$RMSE),
+      mean_MAE = mean(model_prediction_rows$MAE), mean_cv_R2 = mean(model_prediction_rows$cv_R2_vs_training_mean),
+      mean_outside = mean(model_prediction_rows$predicted_outside_0_1)
+    )
+  }
+  list(
+    predictions = predictions, by_repeat = by_repeat, summary = do.call(rbind, summary_rows),
+    folds = do.call(rbind, assignments), preprocessing = do.call(rbind, preprocessing)
+  )
+}
+
+paired_cv_changes <- function(cv_result, pairs = list(c("B", "A"), c("C", "A"), c("C", "B"))) {
+  comparison_rows <- list()
+  for (model_pair in pairs) {
+    expanded_results <- cv_result$by_repeat[cv_result$by_repeat$model == model_pair[1], ]
+    smaller_results <- cv_result$by_repeat[cv_result$by_repeat$model == model_pair[2], ]
+    stopifnot(
+      !anyDuplicated(expanded_results$repeat_id), !anyDuplicated(smaller_results$repeat_id),
+      setequal(expanded_results$repeat_id, smaller_results$repeat_id)
+    )
+    paired_results <- merge(expanded_results, smaller_results, by = "repeat_id", suffixes = c("_expanded", "_smaller"))
+    stopifnot(all(paired_results$n_expanded == paired_results$n_smaller))
+    comparison_rows[[length(comparison_rows) + 1L]] <- data.frame(
+      comparison = paste(model_pair, collapse = " - "), repeat_id = paired_results$repeat_id,
+      delta_RMSE = paired_results$RMSE_expanded - paired_results$RMSE_smaller,
+      delta_MAE = paired_results$MAE_expanded - paired_results$MAE_smaller,
+      delta_cv_R2 = paired_results$cv_R2_vs_training_mean_expanded - paired_results$cv_R2_vs_training_mean_smaller
+    )
+  }
+  by_repeat <- do.call(rbind, comparison_rows)
+  summary_rows <- list()
+  for (comparison_label in unique(by_repeat$comparison)) {
+    paired_results <- by_repeat[by_repeat$comparison == comparison_label, ]
+    # Average matched changes across the same five repeated splits.
+    summary_rows[[length(summary_rows) + 1L]] <- data.frame(
+      comparison = comparison_label, mean_delta_RMSE = mean(paired_results$delta_RMSE),
+      min_delta_RMSE = min(paired_results$delta_RMSE), max_delta_RMSE = max(paired_results$delta_RMSE),
+      mean_delta_MAE = mean(paired_results$delta_MAE), mean_delta_cv_R2 = mean(paired_results$delta_cv_R2),
+      fold_assignments = nrow(paired_results)
+    )
+  }
+  list(by_repeat = by_repeat, summary = do.call(rbind, summary_rows))
+}
+```
+
+```{r run-cv}
+# Calculate held-out performance and paired model changes using shared folds.
+cv <- cross_validate(analysis_data, formulas)
+cv_changes <- paired_cv_changes(cv)
+# Combine existing training and CV summaries without recomputing any model.
+fit_for_comparison <- ols_model_summary[match(names(formulas), ols_model_summary$model), ]
+cv_for_comparison <- cv$summary[match(names(formulas), cv$summary$model), ]
+stopifnot(
+  identical(fit_for_comparison$model, cv_for_comparison$model),
+  identical(fit_for_comparison$n, cv_for_comparison$n)
+)
+training_cv_comparison <- data.frame(
+  Model = fit_for_comparison$model, n = fit_for_comparison$n,
+  `Training R-squared` = fit_for_comparison$r_squared,
+  `CV RMSE` = cv_for_comparison$mean_RMSE, `CV MAE` = cv_for_comparison$mean_MAE,
+  `CV R-squared` = cv_for_comparison$mean_cv_R2, check.names = FALSE
+)
+show_table(training_cv_comparison, "Training fit and held-out performance on the same respondents", digits = 6)
+show_table(cv_changes$summary, "Expanded model minus smaller model", digits = 6)
+
+# To inspect the splits or respondent-level predictions:
+# head(cv$folds)
+# head(cv$predictions)
+# cv$by_repeat
+```
+
+The comparison table reports expanded minus smaller model: B - A adds
+schooling, C - B adds wealth, and C - A adds both. Positive error changes
+mean worse prediction; positive R-squared changes mean better.
+
+Average CV RMSE is `r fmt(cv_value('A','mean_RMSE'),4)` for A,
+`r fmt(cv_value('B','mean_RMSE'),4)` for B, and
+`r fmt(cv_value('C','mean_RMSE'),4)` for C. Adding the family measures does
+not improve it; the C-minus-A increase is small
+(`r fmt(cv_changes$summary$mean_delta_RMSE[cv_changes$summary$comparison=='C - A'],4)`).
+
+## Prediction error and grouped predictions
+
+The left panel shows RMSE, repeat ranges, and the Model 0 benchmark.
+The right ranks each person's average held-out prediction into ten groups
+and compares mean predicted and observed scores. The diagonal marks agreement.
+
+```{r absolute-cv-and-calibration, fig.width=11, fig.height=5, fig.cap="Absolute CV RMSE with repeat ranges, and binned held-out predictions for C"}
+# Reuse stored held-out predictions; do not fit or select another model.
+held_out_C_predictions <- cv$predictions[cv$predictions$model == "C", ]
+# Average each person's repeated held-out predictions for this display only; actual y is unchanged across repeats.
+average_C_predictions <- aggregate(cbind(actual, predicted) ~ PUBID, data = held_out_C_predictions, FUN = mean)
+average_C_predictions$bin <- ceiling(rank(average_C_predictions$predicted, ties.method = "first") / nrow(average_C_predictions) * 10)
+# Within prediction-rank groups, compare mean predicted and observed scores; these bins are not new outcomes.
+calibration <- aggregate(cbind(actual, predicted) ~ bin, data = average_C_predictions, FUN = mean)
+saved_plot_settings <- par(mfrow = c(1, 2), mar = c(4.7, 4.7, 3.5, 1))
+validation_plot_data <- cv$summary
+axis_limits <- range(validation_plot_data$min_RMSE, validation_plot_data$max_RMSE)
+axis_padding <- max(diff(axis_limits) * .15, .0001)
+plot(seq_len(nrow(validation_plot_data)), validation_plot_data$mean_RMSE,
+  pch = 19, col = "steelblue",
+  xaxt = "n", xlab = "Model", ylab = "Held-out RMSE", ylim = axis_limits + c(-axis_padding, axis_padding),
+  main = "Absolute prediction error"
+)
+axis(1, at = seq_len(nrow(validation_plot_data)), labels = validation_plot_data$model)
+arrows(seq_len(nrow(validation_plot_data)), validation_plot_data$min_RMSE, seq_len(nrow(validation_plot_data)), validation_plot_data$max_RMSE,
+  angle = 90, code = 3, length = .05, col = "cadetblue"
+)
+abline(h = validation_plot_data$mean_RMSE[validation_plot_data$model == "0"], lty = "dashed", col = "gray")
+axis_limits <- range(calibration$predicted, calibration$actual)
+plot(calibration$predicted, calibration$actual,
+  type = "b", pch = 19, col = "steelblue",
+  xlim = axis_limits, ylim = axis_limits, asp = 1,
+  xlab = "Mean held-out predicted score", ylab = "Mean observed score", main = "C: prediction-rank groups"
+)
+abline(0, 1, lty = "dashed", col = "gray")
+par(saved_plot_settings)
+
+# To inspect the ten groups or individual predictions:
+# calibration
+# View(oof_average)
+```
+
+In the highest predicted group, the mean prediction is
+`r fmt(calibration$predicted[which.max(calibration$predicted)],4)` and the mean
+observed score is `r fmt(calibration$actual[which.max(calibration$predicted)],4)`.
+Grouping shows prediction gaps but is for display only; CV metrics use
+the original predictions within each repetition.
+
+```{r training-and-cv, fig.width=9, fig.height=5, fig.cap="Training and held-out RMSE changes"}
+# Compare training improvement with the change in held-out RMSE.
+pairs <- list(c("B", "A"), c("C", "A"), c("C", "B"))
+comparison_labels <- vapply(pairs, paste, character(1), collapse = " - ")
+training_change <- vapply(pairs, function(model_pair) {
+  sqrt(mean(residuals(models[[model_pair[1]]])^2)) - sqrt(mean(residuals(models[[model_pair[2]]])^2))
+}, numeric(1))
+validation_change <- cv_changes$summary$mean_delta_RMSE[match(comparison_labels, cv_changes$summary$comparison)]
+error_changes <- rbind(training_change, validation_change)
+limits <- range(c(0, error_changes))
+span <- max(diff(limits), .0001)
+saved_plot_settings <- par(mar = c(5, 5, 3, 1))
+barplot(error_changes,
+  beside = TRUE, names.arg = comparison_labels, col = c("cadetblue", "darkorange"), border = NA,
+  ylim = limits + c(-.15, .3) * span, ylab = "RMSE change: expanded minus smaller model",
+  main = "Training fit and held-out error"
+)
+abline(h = 0, col = "gray")
+legend("topright", c("Training", "Mean cross-validation"), fill = c("cadetblue", "darkorange"), bty = "n")
+par(saved_plot_settings)
+```
+
+C's training R-squared is `r fmt(summary(model_C)$r.squared,4)`, but its
+CV R-squared is `r fmt(cv_value('C','mean_cv_R2'),5)`: prediction is slightly
+worse than the training-mean benchmark. Better training fit does not carry
+over to held-out RMSE. Negative CV R-squared describes prediction, separate
+from the adjusted major differences.
+
+# Logit at different occupational cutoffs
+
+```{r logit-analysis, include=FALSE}
+# Fit all five occupational definitions with the same sample and validation folds.
+logit_ba_thresholds <- sort(unique(as.numeric(logit_ba_thresholds)))
+if (!length(logit_ba_thresholds) || any(!is.finite(logit_ba_thresholds)) ||
+    any(logit_ba_thresholds <= 0 | logit_ba_thresholds >= 100) ||
+    !50 %in% logit_ba_thresholds) stop("Thresholds must be inside (0,100) and include 50.")
+
+# The cutoff applies to the occupation BA share, not a predicted probability.
+# Compare the supplied occupational BA-or-higher percentage, not an education code, sample mean or predicted probability.
+# <= includes equality; 1e-10 only absorbs floating-point rounding in percentage-point units.
+threshold_underemployment <- function(share, cutoff) as.integer(share <= cutoff + 1e-10)
+
+logit_dat <- analysis_data
+logit_share <- logit_dat$onet_ba_share_raw
+stopifnot(all(is.finite(logit_share)), all(logit_share >= 0 & logit_share <= 100))
+logit_labels <- vapply(logit_ba_thresholds, function(cutoff) {
+  threshold_underemployment(logit_share, cutoff)
+}, integer(nrow(logit_dat)))
+colnames(logit_labels) <- paste0("underemployed_BAcut_", logit_ba_thresholds)
+reference_label <- threshold_underemployment(logit_share, 50)
+job_codes <- raw$job_code_6m[match(logit_dat$PUBID, raw$PUBID)]
+
+logit_threshold_description <- do.call(rbind, lapply(logit_ba_thresholds, function(cutoff) {
+  binary_labels <- threshold_underemployment(logit_share, cutoff)
+  changed <- binary_labels != reference_label
+  data.frame(BA_share_cutoff = cutoff, below_BA_boundary = 1 - cutoff / 100,
+    # A binary mean is prevalence under this definition, not the mean continuous occupational underemployment score.
+    n = length(binary_labels), underemployed_n = sum(binary_labels), underemployed_fraction = mean(binary_labels),
+    equal_to_cutoff_n = sum(abs(logit_share - cutoff) <= 1e-10),
+    changed_people_vs_50 = sum(changed), changed_fraction_vs_50 = mean(changed),
+    changed_occupations_vs_50 = length(unique(job_codes[changed])))
+}))
+logit_reclassification <- data.frame(PUBID = logit_dat$PUBID,
+  job_code_6m = job_codes, BA_share = logit_share, logit_labels, check.names = FALSE)
+
+boundary <- data.frame(PUBID = logit_dat$PUBID, job_code_6m = job_codes,
+  BA_share = logit_share)
+boundary <- boundary[logit_share > min(logit_ba_thresholds) + 1e-10 &
+                       logit_share <= max(logit_ba_thresholds) + 1e-10, ]
+logit_boundary_occupations <- do.call(rbind, lapply(split(boundary, boundary$job_code_6m), function(current_results) {
+  stopifnot(length(unique(current_results$BA_share)) == 1)
+  data.frame(job_code_6m = current_results$job_code_6m[1], BA_share = current_results$BA_share[1],
+    respondents = nrow(current_results), example_PUBID = current_results$PUBID[which.min(current_results$PUBID)],
+    occupation_name = NA_character_, upstream_verification = "Needs source crosswalk")
+}))
+
+logit_formulas <- list(
+  "0" = update(formula_0, underemployed ~ .),
+  A = update(formula_A, underemployed ~ .),
+  B = update(formula_B, underemployed ~ .),
+  C = update(formula_C, underemployed ~ .))
+logit_predictors <- all.vars(delete.response(terms(logit_formulas$C)))
+
+fit_threshold_logit <- function(formula, dat, cutoff, model, repeat_id = 0L, fold = 0L) {
+  warnings_seen <- character()
+  fit <- withCallingHandlers(
+    glm(formula, data = dat, family = binomial(link = "logit"),
+        na.action = na.fail, control = glm.control(maxit = 100)),
+    warning = function(w) {
+      warnings_seen <<- c(warnings_seen, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    })
+  audit <- data.frame(BA_share_cutoff = cutoff, model = model,
+    repeat_id = repeat_id, fold = fold, n = nobs(fit), rank = fit$rank,
+    coefficient_count = length(coef(fit)), converged = isTRUE(fit$converged),
+    boundary = isTRUE(fit$boundary), aliased_coefficients = sum(is.na(coef(fit))),
+    max_absolute_coefficient = max(abs(coef(fit)), na.rm = TRUE),
+    min_fitted_probability = min(fitted(fit)), max_fitted_probability = max(fitted(fit)),
+    warning_text = paste(unique(warnings_seen), collapse = " | "))
+  if (!isTRUE(fit$converged) || anyNA(coef(fit))) {
+    stop("Unusable unpenalized logit fit at cutoff ", cutoff,
+         ", model ", model, ", repeat ", repeat_id, ", fold ", fold,
+         ". Inspect sparse categories/separation; no automatic method substitution.")
+  }
+  list(fit = fit, audit = audit)
+}
+
+logit_coefficient_table <- function(fit, model, cutoff) {
+  tab <- coef(summary(fit)); critical <- qnorm(.975)
+  b <- tab[, "Estimate"]; se <- tab[, "Std. Error"]
+  data.frame(BA_share_cutoff = cutoff, model = model, term = rownames(tab),
+    log_odds = as.numeric(b), std_error = as.numeric(se),
+    z_statistic = as.numeric(tab[, "z value"]),
+    lower_log_odds = as.numeric(b - critical * se),
+    upper_log_odds = as.numeric(b + critical * se),
+    odds_ratio = as.numeric(exp(b)), lower_OR = as.numeric(exp(b - critical * se)),
+    upper_OR = as.numeric(exp(b + critical * se)),
+    p_value = as.numeric(tab[, "Pr(>|z|)"]), n = nobs(fit), row.names = NULL)
+}
+
+binary_auc <- function(actual, probability) {
+  n1 <- sum(actual == 1L); n0 <- sum(actual == 0L)
+  if (!n1 || !n0) return(NA_real_)
+  repeat_number <- rank(probability, ties.method = "average")
+  (sum(repeat_number[actual == 1L]) - n1 * (n1 + 1) / 2) / (n1 * n0)
+}
+binary_scores <- function(actual, probability) {
+  stopifnot(length(actual) == length(probability), all(actual %in% 0:1),
+            all(is.finite(probability)), all(probability >= 0 & probability <= 1))
+  eps <- 1e-15
+  q <- pmin(pmax(probability, eps), 1 - eps)
+  # Mean person-level probability losses within a repetition; smaller Brier/log loss is better.
+  c(Brier = mean((actual - probability)^2),
+    log_loss = -mean(actual * log(q) + (1 - actual) * log1p(-q)),
+    AUC = binary_auc(actual, probability),
+    logarithm_guards = sum(probability < eps | probability > 1 - eps))
+}
+
+logit_models <- list(); logit_coef_rows <- list(); logit_fit_audit_rows <- list()
+logit_joint_rows <- list()
+for (cutoff in logit_ba_thresholds) {
+  full <- final_prepared$train
+  full$underemployed <- threshold_underemployment(full$onet_ba_share_raw, cutoff)
+  fits <- list()
+  for (model_name in names(logit_formulas)) {
+    fit <- fit_threshold_logit(logit_formulas[[model_name]], full, cutoff, model_name)
+    fits[[model_name]] <- fit$fit
+    logit_fit_audit_rows[[length(logit_fit_audit_rows) + 1L]] <- fit$audit
+    logit_coef_rows[[length(logit_coef_rows) + 1L]] <- logit_coefficient_table(fit$fit, model_name, cutoff)
+  }
+  logit_models[[as.character(cutoff)]] <- fits
+  lr <- anova(fits$A, fits$C, test = "Chisq")
+  logit_joint_rows[[length(logit_joint_rows) + 1L]] <- data.frame(
+    BA_share_cutoff = cutoff, comparison = "C vs A: family terms including missing flags",
+    df_added = lr$Df[2], likelihood_ratio = lr$Deviance[2], p_value = lr$`Pr(>Chi)`[2])
+}
+logit_coefficients <- do.call(rbind, logit_coef_rows)
+logit_joint_tests <- do.call(rbind, logit_joint_rows)
+
+logit_prediction_rows <- list(); logit_preprocessing_rows <- list()
+for (repeat_number in sort(unique(cv$folds$repeat_id))) {
+  assignment <- cv$folds[cv$folds$repeat_id == repeat_number, ]
+  stopifnot(setequal(assignment$PUBID, logit_dat$PUBID), !anyDuplicated(assignment$PUBID))
+  fold_id <- assignment$fold[match(logit_dat$PUBID, assignment$PUBID)]
+  for (fold_number in sort(unique(fold_id))) {
+    prepared_data <- prepare_pair(logit_dat[fold_id != fold_number, ], logit_dat[fold_id == fold_number, ], logit_predictors)
+    logit_preprocessing_rows[[length(logit_preprocessing_rows) + 1L]] <-
+      cbind(repeat_id = repeat_number, fold = fold_number, prepared_data$audit)
+    for (cutoff in logit_ba_thresholds) {
+      train <- prepared_data$train; valid <- prepared_data$test
+      train$underemployed <- threshold_underemployment(train$onet_ba_share_raw, cutoff)
+      valid$underemployed <- threshold_underemployment(valid$onet_ba_share_raw, cutoff)
+      if (length(unique(train$underemployed)) < 2L) stop("Training fold has only one binary class.")
+      for (model_name in names(logit_formulas)) {
+        if (model_name == "0") {
+          # The no-predictor logit benchmark is the training binary prevalence, not a 50% decision rule.
+          probability <- rep(mean(train$underemployed), nrow(valid))
+        } else {
+          fit <- fit_threshold_logit(logit_formulas[[model_name]], train, cutoff, model_name, repeat_number, fold_number)
+          probability <- as.numeric(predict(fit$fit, newdata = valid, type = "response"))
+          logit_fit_audit_rows[[length(logit_fit_audit_rows) + 1L]] <- fit$audit
+        }
+        logit_prediction_rows[[length(logit_prediction_rows) + 1L]] <- data.frame(
+          BA_share_cutoff = cutoff, PUBID = valid$PUBID, repeat_id = repeat_number, fold = fold_number,
+          model = model_name, actual = valid$underemployed, probability = probability)
+      }
+    }
+  }
+}
+logit_predictions <- do.call(rbind, logit_prediction_rows)
+logit_preprocessing <- do.call(rbind, logit_preprocessing_rows)
+logit_fit_audit <- do.call(rbind, logit_fit_audit_rows)
+
+logit_repeat_rows <- list(); logit_auc_fold_rows <- list()
+for (cutoff in logit_ba_thresholds) for (repeat_number in sort(unique(cv$folds$repeat_id))) {
+  current_results <- logit_predictions[logit_predictions$BA_share_cutoff == cutoff &
+                           logit_predictions$repeat_id == repeat_number, ]
+  reference <- current_results[current_results$model == "0", ]; reference <- reference[order(reference$PUBID), ]
+  reference_scores <- binary_scores(reference$actual, reference$probability)
+  for (model_name in names(logit_formulas)) {
+    model_predictions <- current_results[current_results$model == model_name, ]; model_predictions <- model_predictions[order(model_predictions$PUBID), ]
+    stopifnot(identical(model_predictions$PUBID, reference$PUBID), !anyDuplicated(model_predictions$PUBID),
+              identical(model_predictions$actual, reference$actual), identical(model_predictions$fold, reference$fold),
+              nrow(model_predictions) == nrow(logit_dat))
+    met <- binary_scores(model_predictions$actual, model_predictions$probability)
+    # Compare rankings within each validation fold, then weight by class pairs.
+    fold_auc <- do.call(rbind, lapply(split(model_predictions, model_predictions$fold), function(v) {
+      data.frame(BA_share_cutoff = cutoff, model = model_name, repeat_id = repeat_number, fold = v$fold[1],
+        AUC = binary_auc(v$actual, v$probability),
+        comparable_pairs = sum(v$actual == 1L) * sum(v$actual == 0L))
+    }))
+    keep <- fold_auc$comparable_pairs > 0
+    # AUC averages within-fold discrimination using positive-negative pair counts as weights.
+    met["AUC"] <- if (any(keep)) weighted.mean(fold_auc$AUC[keep], fold_auc$comparable_pairs[keep]) else NA_real_
+    logit_auc_fold_rows[[length(logit_auc_fold_rows) + 1L]] <- fold_auc
+    logit_repeat_rows[[length(logit_repeat_rows) + 1L]] <- data.frame(
+      BA_share_cutoff = cutoff, model = model_name, repeat_id = repeat_number, n = nrow(model_predictions),
+      Brier = unname(met["Brier"]), log_loss = unname(met["log_loss"]),
+      AUC = unname(met["AUC"]), Brier_skill = unname(1 - met["Brier"] / reference_scores["Brier"]),
+      logarithm_guards = unname(met["logarithm_guards"]))
+  }
+}
+logit_by_repeat <- do.call(rbind, logit_repeat_rows)
+# Average the five repetition-level losses/within-fold AUC summaries; repeats reuse the same people.
+logit_summary_rows <- list()
+for (cutoff in logit_ba_thresholds) {
+  for (model_name in names(logit_formulas)) {
+    current_results <- logit_by_repeat[logit_by_repeat$BA_share_cutoff == cutoff & logit_by_repeat$model == model_name, ]
+    logit_summary_rows[[length(logit_summary_rows) + 1L]] <- data.frame(
+      BA_share_cutoff = cutoff, model = model_name, n = current_results$n[1],
+      mean_Brier = mean(current_results$Brier), min_Brier = min(current_results$Brier), max_Brier = max(current_results$Brier),
+      mean_log_loss = mean(current_results$log_loss), mean_AUC = mean(current_results$AUC),
+      mean_Brier_skill = mean(current_results$Brier_skill))
+  }
+}
+logit_cv_summary <- do.call(rbind, logit_summary_rows)
+logit_pair_rows <- list()
+for (cutoff in logit_ba_thresholds) for (pair in list(c("B", "A"), c("C", "A"), c("C", "B"))) {
+  a <- logit_by_repeat[logit_by_repeat$BA_share_cutoff == cutoff & logit_by_repeat$model == pair[1], ]
+  b <- logit_by_repeat[logit_by_repeat$BA_share_cutoff == cutoff & logit_by_repeat$model == pair[2], ]
+  current_results <- merge(a, b, by = c("BA_share_cutoff", "repeat_id"), suffixes = c("_expanded", "_smaller"))
+  stopifnot(nrow(current_results) == n_repeats, all(current_results$n_expanded == current_results$n_smaller))
+  logit_pair_rows[[length(logit_pair_rows) + 1L]] <- data.frame(
+    BA_share_cutoff = cutoff, comparison = paste(pair, collapse = " - "), repeat_id = current_results$repeat_id,
+    delta_Brier = current_results$Brier_expanded - current_results$Brier_smaller,
+    delta_log_loss = current_results$log_loss_expanded - current_results$log_loss_smaller,
+    delta_AUC = current_results$AUC_expanded - current_results$AUC_smaller)
+}
+logit_paired_by_repeat <- do.call(rbind, logit_pair_rows)
+# Mean paired changes summarize fixed model comparisons at each definition; no threshold is selected here.
+logit_paired_summary <- do.call(rbind, lapply(split(logit_paired_by_repeat,
+  interaction(logit_paired_by_repeat$BA_share_cutoff, logit_paired_by_repeat$comparison)), function(current_results) {
+    data.frame(BA_share_cutoff = current_results$BA_share_cutoff[1], comparison = current_results$comparison[1],
+      mean_delta_Brier = mean(current_results$delta_Brier), min_delta_Brier = min(current_results$delta_Brier),
+      max_delta_Brier = max(current_results$delta_Brier), mean_delta_log_loss = mean(current_results$delta_log_loss),
+      mean_delta_AUC = mean(current_results$delta_AUC), repeats = nrow(current_results))
+  }))
+rownames(logit_paired_summary) <- NULL
+
+logit_comparison_table <- merge(logit_threshold_description,
+  logit_paired_summary[logit_paired_summary$comparison == "C - A", ], by = "BA_share_cutoff")
+
+logit_warning_count <- sum(nzchar(logit_fit_audit$warning_text))
+
+threshold50 <- logit_threshold_description[logit_threshold_description$BA_share_cutoff == 50, ]
+threshold_paper_table <- merge(logit_threshold_description,
+  logit_paired_summary[logit_paired_summary$comparison == "C - A", ], by = "BA_share_cutoff")
+```
+
+Logit replaces the continuous score with a binary label: 1 when the
+supplied occupational BA-or-higher share is at or below the cutoff.
+At 50%, `r threshold50$underemployed_n` of
+`r format(threshold50$n,big.mark=',',trim=TRUE)` respondents
+(`r fmt(100*threshold50$underemployed_fraction,2)`%) receive the label.
+
+We vary the cutoff across 40%, 45%, 50%, 55%, and 60%, keeping respondents,
+0/A/B/C predictors, folds, and training-fold imputation unchanged. Model 0
+now predicts the training-fold fraction labeled 1. These occupational
+cutoffs are separate from predicted-probability cutoffs.
+
+Relabeled vs. 50% counts changed labels. Brier is mean squared probability
+error; log loss penalizes confident errors. Lower values are better.
+AUC measures ranking within validation folds (0.5 means no discrimination).
+For C - A, positive Brier/log-loss changes are worse; positive AUC changes
+are better. None requires a probability classification cutoff.
+
+```{r threshold-results}
+# Display classification rates and held-out logit performance.
+z <- threshold_paper_table
+threshold_table <- data.frame(
+  `BA cutoff (%)` = z$BA_share_cutoff,
+  `Underemployed n` = z$underemployed_n, `Percent` = 100 * z$underemployed_fraction,
+  `Relabeled vs. 50%` = z$changed_people_vs_50,
+  `C-A Brier change` = z$mean_delta_Brier, `C-A log loss change` = z$mean_delta_log_loss,
+  `C-A AUC change` = z$mean_delta_AUC, check.names = FALSE
+)
+show_table(threshold_table, "Thresholds, classification rates, and C-minus-A prediction changes", digits = c(0, 0, 2, 0, 6, 6, 6))
+
+# Full cutoff-by-model scores are displayed in the supporting logit section below.
+
+# To inspect a fitted logit or the full stored results:
+# summary(logit_models[["50"]]$C)
+# logit_coefficients
+# logit_paired_summary
+# logit_fit_audit
+```
+
+The table gives Model C odds ratios at 50%, in the original model units.
+Values above 1 indicate higher adjusted odds of label 1. Ordinary binomial
+standard errors give 95% normal Wald intervals; an interval spanning 1
+leaves the association uncertain.
+
+```{r logit-coefficients}
+# Display the 50-percent Model C odds ratios; full LR results follow in the supporting section.
+logit_50 <- subset(
+  logit_coefficients,
+  BA_share_cutoff == 50 & model == "C" & term %in% substantive_terms
+)
+logit_50$term <- coefficient_label(logit_50$term)
+show_table(logit_50[, c("term", "odds_ratio", "lower_OR", "upper_OR", "p_value")],
+  "Model C odds ratios at the 50 percent cutoff",
+  digits = 4
+)
+# Full family-block LR results are displayed with the supporting logit evidence below.
+
+# To examine coefficients at every threshold:
+# subset(logit_coefficients,model=="C" & term %in% substantive_terms)
+```
+
+The figure shows how the label rate and the C-minus-A Brier change vary
+with the occupational cutoff. Bars show the range across repetitions.
+
+```{r threshold-comparison, fig.width=11, fig.height=5, fig.cap="Classification rates and C-minus-A Brier changes; bars are repeat ranges"}
+# Plot sensitivity of prevalence and incremental family prediction to the cutoff.
+saved_plot_settings <- par(mfrow = c(1, 2), mar = c(4.5, 4.8, 3.5, 1))
+threshold_plot_data <- logit_threshold_description
+plot(threshold_plot_data$BA_share_cutoff, 100 * threshold_plot_data$underemployed_fraction,
+  type = "b", pch = 19, col = "steelblue",
+  xlim = range(threshold_plot_data$BA_share_cutoff) + c(-2, 2), ylim = c(0, 100),
+  xlab = "BA-or-higher requirement cutoff (%)", ylab = "Classified underemployed (%)",
+  main = "Changing the occupational definition"
+)
+abline(v = 50, lty = "dashed", col = "gray")
+text(threshold_plot_data$BA_share_cutoff, 100 * threshold_plot_data$underemployed_fraction, labels = paste0(threshold_plot_data$underemployed_n, "/", threshold_plot_data$n), pos = 3, cex = .75)
+threshold_plot_data <- threshold_paper_table
+axis_limits <- range(c(0, threshold_plot_data$min_delta_Brier, threshold_plot_data$max_delta_Brier))
+axis_padding <- max(diff(axis_limits) * .15, .0001)
+plot(threshold_plot_data$BA_share_cutoff, threshold_plot_data$mean_delta_Brier,
+  pch = 19, col = "steelblue", ylim = axis_limits + c(-axis_padding, axis_padding),
+  xlab = "BA-or-higher requirement cutoff (%)", ylab = "Paired CV Brier change: C minus A",
+  main = "Incremental family prediction"
+)
+arrows(threshold_plot_data$BA_share_cutoff, threshold_plot_data$min_delta_Brier, threshold_plot_data$BA_share_cutoff, threshold_plot_data$max_delta_Brier,
+  angle = 90, code = 3, length = .05, col = "cadetblue"
+)
+abline(h = 0, lty = "dashed", col = "gray")
+par(saved_plot_settings)
+```
+
+Raising the cutoff from 40% to 60% raises the label rate from
+`r fmt(100*min(logit_threshold_description$underemployed_fraction),2)`% to
+`r fmt(100*max(logit_threshold_description$underemployed_fraction),2)`%.
+C has higher average Brier score and log loss than A at every cutoff.
+Schooling alone gives small, inconsistent improvements.
+
+The social-sciences/humanities odds-ratio interval includes 1 at 55% and 60%;
+the three family intervals include 1 at all five cutoffs. C-versus-A
+likelihood-ratio p-values range from `r fmt(min(logit_joint_tests$p_value),3)`
+to `r fmt(max(logit_joint_tests$p_value),3)`, providing limited evidence for
+the added family block.
+
+Each cutoff changes the outcome, so lower loss cannot establish the best
+definition. Fifty percent remains a majority-rule reference; continuous
+OLS avoids choosing a boundary for the main analysis.
+
+<details>
+<summary>All logit comparisons and Model C odds ratios across the five cutoffs</summary>
+
+```{r all-logit-comparisons, echo=FALSE}
+# Reformat the existing results; no threshold or model is selected here.
+show_table(logit_cv_summary[, c("BA_share_cutoff", "model", "n", "mean_Brier", "mean_log_loss", "mean_AUC", "mean_Brier_skill")],
+  "Logit validation by cutoff and model",
+  digits = 6
+)
+show_table(logit_joint_tests, "Family-block likelihood-ratio tests", digits = 5)
+logit_pairs_display <- data.frame(
+  `Cutoff (%)` = logit_paired_summary$BA_share_cutoff,
+  Comparison = logit_paired_summary$comparison, `Mean Brier change` = logit_paired_summary$mean_delta_Brier,
+  `Brier repeat range` = sprintf("[%+.6f, %+.6f]", logit_paired_summary$min_delta_Brier, logit_paired_summary$max_delta_Brier),
+  `Mean log loss change` = logit_paired_summary$mean_delta_log_loss,
+  `Mean AUC change` = logit_paired_summary$mean_delta_AUC, check.names = FALSE
+)
+show_table(logit_pairs_display, "All paired logit model comparisons at each cutoff", digits = 6)
+logit_display <- logit_coefficients[logit_coefficients$model == "C" &
+  logit_coefficients$term %in% substantive_terms, c("BA_share_cutoff", "term", "odds_ratio", "lower_OR", "upper_OR", "p_value")]
+logit_display$term <- coefficient_label(logit_display$term)
+names(logit_display) <- c("Cutoff (%)", "Predictor or contrast", "Odds ratio", "Lower 95%", "Upper 95%", "p value")
+show_table(logit_display, "Model C odds ratios across all five occupational cutoffs", digits = 4)
+```
+
+```{r family-logit-threshold-view, fig.width=12, fig.height=4.5, fig.cap="Family logit coefficients across occupational cutoffs; ordinary 95% Wald intervals"}
+# Plot the existing Model C family coefficients at every occupational cutoff.
+saved_plot_settings <- par(mfrow = c(1, 3), mar = c(4.5, 4.5, 3.5, 1))
+for (v in c("mother_schooling", "father_schooling", "wealth_asinh")) {
+  family_logit_rows <- logit_coefficients[logit_coefficients$model == "C" & logit_coefficients$term == v, ]
+  family_logit_rows <- family_logit_rows[order(family_logit_rows$BA_share_cutoff), ]
+  axis_limits <- range(c(0, family_logit_rows$lower_log_odds, family_logit_rows$upper_log_odds))
+  plot(family_logit_rows$BA_share_cutoff, family_logit_rows$log_odds,
+    pch = 19, col = "steelblue", ylim = axis_limits,
+    xlab = "Occupational BA cutoff (%)", ylab = "Conditional log odds coefficient",
+    main = switch(v,
+      mother_schooling = "Mother: +1 schooling year",
+      father_schooling = "Father: +1 schooling year",
+      wealth_asinh = "Wealth: +1 asinh unit"
+    )
+  )
+  arrows(family_logit_rows$BA_share_cutoff, family_logit_rows$lower_log_odds, family_logit_rows$BA_share_cutoff, family_logit_rows$upper_log_odds,
+    angle = 90, code = 3, length = .04, col = "cadetblue"
+  )
+  abline(h = 0, lty = "dashed", col = "gray")
+}
+par(saved_plot_settings)
+```
+
+These are C's conditional log odds for different binary outcomes, with
+pointwise Wald intervals. Repeat ranges elsewhere describe split sensitivity,
+not coefficient uncertainty.
+
+</details>
+
+# Sensitivity checks
+
+## Complete cases
+
+We refit 0/A/B/C on respondents with all C predictors observed, comparing
+the models without filled-in values on a smaller, selected sample.
+
+```{r complete-cases}
+# Repeat the comparison on the common complete-case subset.
+cc <- analysis_data[complete.cases(analysis_data[, main_variables, drop = FALSE]), , drop = FALSE]
+cc_models <- list(
+  "0" = lm(formula_0, data = cc, na.action = na.fail),
+  A = lm(formula_A, data = cc, na.action = na.fail),
+  B = lm(formula_B, data = cc, na.action = na.fail),
+  C = lm(formula_C, data = cc, na.action = na.fail)
+)
+complete_case_coefficients <- rbind(
+  ols_coefficient_table(cc_models$A, "A"),
+  ols_coefficient_table(cc_models$B, "B"),
+  ols_coefficient_table(cc_models$C, "C")
+)
+cc_cv <- cross_validate(cc, formulas)
+
+
+cat("Complete-case sample:", nrow(cc), "respondents\n")
+show_table(cc_cv$summary, "Complete-case validation", digits = 6)
+
+# To inspect estimates on this subset:
+# complete_case_coefficients
+```
+
+Among `r nrow(cc)` complete cases, CV RMSE is
+`r fmt(cc_cv$summary$mean_RMSE[cc_cv$summary$model=='A'],4)` for A and
+`r fmt(cc_cv$summary$mean_RMSE[cc_cv$summary$model=='C'],4)` for C, versus
+`r fmt(cc_cv$summary$mean_RMSE[cc_cv$summary$model=='0'],4)` for Model 0.
+Family information again does not improve average RMSE. Because the sample
+also changes, this cannot isolate the effect of imputation.
+
+<details>
+<summary>Supplementary data-quality check: six out-of-range occupational shares</summary>
+
+Keeping the C formula, we compare excluding the six shares above 100%,
+capping them at 100%, and retaining them as supplied. The main analysis
+uses exclusion. Capping and retention differ only slightly at this precision.
+
+```{r range-sensitivity}
+# Check exclusion, clipping, and retention of the six invalid supplied shares.
+range_policies <- c("Exclude outside [0,100]", "Clip only out-of-range shares", "Retain raw score")
+range_rows <- list()
+for (policy in range_policies) {
+  dat <- cleaned_all[ba & has_share, , drop = FALSE]
+  if (policy == range_policies[1]) {
+    dat <- dat[dat$share_in_range, , drop = FALSE]
+    dat$y <- dat$score_raw
+  }
+  if (policy == range_policies[2]) dat$y <- 1 - pmin(pmax(dat$onet_ba_share_raw, 0), 100) / 100
+  if (policy == range_policies[3]) dat$y <- dat$score_raw
+  prep <- prepare_pair(dat, dat, main_variables)
+  fit <- lm(formula_C, data = prep$train, na.action = na.fail)
+  tab <- ols_coefficient_table(fit, "C")
+  tab <- tab[tab$term %in% c("hs_gpa", "asvab_10pct", "mother_schooling", "father_schooling", "wealth_asinh"), ]
+  range_rows[[length(range_rows) + 1L]] <- data.frame(outcome_policy = policy, tab[, setdiff(names(tab), "model")], row.names = NULL)
+}
+outcome_range_sensitivity <- do.call(rbind, range_rows)
+
+
+# Optional detail in R: outcome_range_audit
+# Show the sensitivity evidence without duplicating SEs and t statistics.
+range_display <- outcome_range_sensitivity[, c("outcome_policy", "term", "estimate", "lower_95", "upper_95", "p_value", "n")]
+range_display$term <- coefficient_label(range_display$term)
+names(range_display) <- c("Treatment of out-of-range shares", "Predictor", "Estimate", "Lower 95%", "Upper 95%", "p value", "n")
+show_table(range_display, "Model C under alternative treatments of the six out-of-range shares", digits = 4)
+```
+
+The displayed GPA, ASVAB, and family intervals span zero under all three
+treatments. This check does not change their qualitative interpretation.
+
+</details>
+
+## Residuals and influence
+
+Model C's four plots check residual patterns, normality, spread, and leverage.
+Cook's distance screens for sensitivity to individual observations.
+
+```{r residual-diagnostics}
+# Keep respondent-level residual and influence measures available in R.
+residual_diagnostics <- data.frame(
+  PUBID = analysis_data$PUBID, fitted = fitted(model_C),
+  residual = residuals(model_C), standardized_residual = rstandard(model_C),
+  leverage = hatvalues(model_C), cooks_distance = cooks.distance(model_C)
+)
+
+
+cat("Largest Cook's distance:", max(residual_diagnostics$cooks_distance), "\n")
+cat("Records above 4/n:", sum(residual_diagnostics$cooks_distance > 4 / nrow(analysis_data)), "\n")
+
+# To inspect individual records:
+# View(residual_diagnostics)
+```
+
+```{r residual-plots, fig.width=10, fig.height=8, fig.cap="Model C residual and influence checks"}
+# Inspect residual shape, dispersion, and leverage without deleting records.
+saved_plot_settings <- par(mfrow = c(2, 2), mar = c(4.5, 4.5, 3, 1))
+plot(model_C, which = c(1, 2, 3, 5), id.n = 0)
+par(saved_plot_settings)
+```
+
+`r sum(residual_diagnostics$cooks_distance > 4/nrow(analysis_data))` records
+exceed the Cook's-distance screen of 4/n. They are retained: a flag alone
+does not establish a data error.
+
+Residual bands, nonnormality, and changing spread warrant caution with the
+conventional intervals and p-values. They assume an appropriate linear mean,
+constant error variance, and uncorrelated errors; exact small-sample t/F
+inference also requires normal errors.
+
+## Additional family checks
+
+These checks compare observed and adjusted relationships, predictor overlap,
+and wealth topcoding, using the existing Model C.
+
+<details>
+<summary>Observed relationships, adjusted family plots, collinearity, and wealth topcoding</summary>
+
+```{r family-supporting-statistics, echo=FALSE}
+# Reuse Model C and its design matrix to describe the family coefficients.
+fd_vars <- c("mother_schooling", "father_schooling", "wealth_asinh")
+fd_labels <- c(
+  "Mother schooling", "Father schooling",
+  "Wealth: asinh(amount/10000)"
+)
+fd_short <- c("Mother", "Father", "Wealth")
+
+fd_X <- model.matrix(model_C)
+fd_X <- fd_X[, !is.na(coef(model_C)), drop = FALSE]
+fd_y <- model.response(model.frame(model_C))
+
+stopifnot(nrow(fd_X) == nrow(analysis_data))
+
+# Remove the linear contribution of all other model-C predictors.
+fd_partial <- setNames(lapply(fd_vars, function(v) {
+  j <- match(v, colnames(fd_X))
+  other <- fd_X[, -j, drop = FALSE]
+
+  rx <- lm.fit(other, fd_X[, j])$residuals
+  ry <- lm.fit(other, fd_y)$residuals
+
+  stopifnot(
+    abs(sum(rx * ry) / sum(rx^2) - coef(model_C)[v]) < 1e-8
+  )
+
+  list(
+    x = rx,
+    y = ry,
+    observed = !is.na(analysis_data[[v]]),
+    # Centering by the fitted-design column mean gives its total sum of squares; this is not imputation.
+    VIF = sum((fd_X[, j] - mean(fd_X[, j]))^2) / sum(rx^2)
+  )
+}), fd_vars)
+
+fd_ct <- ols_coefficient_table(model_C, "C")
+fd_ct <- fd_ct[match(fd_vars, fd_ct$term), ]
+
+fd_info <- data.frame(
+  variable = fd_vars,
+  n_observed = sapply(
+    analysis_data[fd_vars], function(x) sum(!is.na(x))
+  ),
+  missing_pct = sapply(
+    analysis_data[fd_vars], function(x) 100 * mean(is.na(x))
+  ),
+  raw_correlation_y = sapply(
+    analysis_data[fd_vars],
+    function(x) cor(x, analysis_data$y, use = "complete.obs")
+  ),
+  VIF = vapply(fd_partial, function(z) z$VIF, numeric(1)),
+  coefficient_C = fd_ct$estimate,
+  std_error = fd_ct$std_error,
+  t_statistic = fd_ct$statistic,
+  p_value = fd_ct$p_value,
+  row.names = NULL
+)
+
+# Optional detail in R: fd_info
+fd_topcode <- data.frame(
+  observed_wealth = sum(!is.na(analysis_data$wealth_1997)),
+  at_600000_cap = sum(analysis_data$wealth_1997 == 600000, na.rm = TRUE)
+)
+fd_topcode$pct_at_cap <- 100 * fd_topcode$at_600000_cap / fd_topcode$observed_wealth
+# Optional detail in R: fd_topcode
+
+# To inspect each diagnostic:
+# fd_info
+# fd_topcode
+# fd_partial
+```
+
+VIF measures variance inflation from predictor overlap. For the three
+numeric family terms, values range from
+`r fmt(min(fd_info$VIF),2)` to `r fmt(max(fd_info$VIF),2)`, suggesting modest
+inflation in this C design.
+
+Of `r fd_topcode$observed_wealth` observed wealth records,
+`r fd_topcode$at_600000_cap` (`r fmt(fd_topcode$pct_at_cap,1)`%) are at the
+documented $600,000 cap and remain in the model. Topcoding limits what we
+can distinguish at the upper end.
+
+```{r observed-family-and-gpa, fig.width=11, fig.height=8, fig.cap="Observed family and GPA relationships with descriptive group means"}
+# Plot observed associations only; grouped means are descriptive summaries.
+observed_vars <- c(fd_vars, "hs_gpa")
+observed_labels <- c(
+  "Mother schooling (years)", "Father schooling (years)",
+  "Wealth: asinh(dollars/10,000)", "High-school GPA"
+)
+saved_plot_settings <- par(mfrow = c(2, 2), mar = c(4.5, 4.7, 3.2, 1), cex.main = .9)
+for (variable_index in seq_along(observed_vars)) {
+  has_observed_value <- is.finite(analysis_data[[observed_vars[variable_index]]])
+  observed_predictor <- analysis_data[[observed_vars[variable_index]]][has_observed_value]
+  y_observed <- analysis_data$y[has_observed_value]
+  plot(observed_predictor, y_observed,
+    pch = 16, cex = .45, col = adjustcolor("steelblue", alpha.f = .16), ylim = c(0, 1),
+    xlab = observed_labels[variable_index], ylab = "Continuous occupational\nunderemployment score",
+    main = sprintf("Observed correlation = %.3f", cor(observed_predictor, y_observed))
+  )
+  group_boundaries <- if (variable_index <= 2) c(-Inf, 11, 12, 15, 16, Inf) else unique(as.numeric(quantile(observed_predictor, seq(0, 1, .25))))
+  predictor_groups <- cut(observed_predictor, breaks = group_boundaries, include.lowest = TRUE)
+  # Group means smooth the observed x/y display only; sizes can differ and no controls are applied.
+  lines(tapply(observed_predictor, predictor_groups, mean), tapply(y_observed, predictor_groups, mean), type = "b", pch = 19, col = "darkorange", lwd = 2)
+}
+par(saved_plot_settings)
+```
+
+Blue points use observed values; orange lines connect mean scores within
+schooling brackets or wealth/GPA quartiles. The family correlations shown
+are small. These are unadjusted summaries, without the other C controls.
+
+```{r adjusted-family-view, fig.width=12, fig.height=4.5, fig.cap="Adjusted family relationships from the existing Model C design"}
+# Remove the other Model C columns from both axes; the slope must equal its coefficient.
+saved_plot_settings <- par(mfrow = c(1, 3), mar = c(4.7, 4.7, 3.5, 1), cex.main = .9)
+for (variable_index in seq_along(fd_vars)) {
+  adjusted_relationship <- fd_partial[[variable_index]]
+  plot(adjusted_relationship$x, adjusted_relationship$y,
+    pch = 16, cex = .5,
+    col = ifelse(adjusted_relationship$observed, adjustcolor("steelblue", alpha.f = .23), adjustcolor("gray", alpha.f = .25)),
+    xlab = paste("Residual", fd_short[variable_index]), ylab = "Residual continuous occupational\nunderemployment score",
+    main = sprintf("%s: coefficient %.4f", fd_short[variable_index], fd_ct$estimate[variable_index])
+  )
+  abline(h = 0, v = 0, lty = "dotted", col = "lightgray")
+  abline(a = 0, b = fd_ct$estimate[variable_index], col = "darkorange", lwd = 2)
+}
+par(saved_plot_settings)
+```
+
+Both axes remove the other C predictors. Blue points had observed family
+values; grey points had imputed values. The orange slope reproduces the C
+coefficient. These are adjusted full-sample relationships, not new CV results.
+
+</details>
+
+<!-- Optional source checks run below and remain available as R objects; they are not results tables. -->
+
+```{r source-checks, include=FALSE}
+# Compare supplied resources for provenance only; do not replace model inputs.
+local_resource_status <- "Not requested"
+local_resource_summary <- NULL
+if (isTRUE(run_source_checks)) {
+  resource_paths <- file.path(
+    resource_dir,
+    c(
+      "UNDEREMPLOYMENT_VALUES.xlsx", "Education.xlsx", "Education Categories.xlsx",
+      "Occupation Data.xlsx", "BUNCH_DATA_pt_2.csv"
+    )
+  )
+  if (!all(file.exists(resource_paths))) {
+    local_resource_status <- "Skipped: one or more optional provenance files are missing from resource_dir"
+  } else {
+    local_resource_status <- "Read-only audit completed; none merged into primary models"
+
+    # The supplied lookup was read and reconciled beside the occupation cases above.
+
+    ed <- as.data.frame(readxl::read_excel(resource_paths[2]))
+    cat_def <- as.data.frame(readxl::read_excel(resource_paths[3]))
+    occ <- as.data.frame(readxl::read_excel(resource_paths[4]))
+    rl <- ed[ed[["Element ID"]] == "2.D.1" & ed[["Scale ID"]] == "RL", ]
+    category_number <- as.numeric(rl$Category)
+    rl$below_BA <- ifelse(category_number <= 5, rl[["Data Value"]], 0)
+    rl$BA_or_higher <- ifelse(category_number >= 6, rl[["Data Value"]], 0)
+    onet_audit <- do.call(rbind, lapply(split(rl, rl[["O*NET-SOC Code"]]), function(z) {
+      data.frame(
+        ONET_SOC = z[["O*NET-SOC Code"]][1], title = z$Title[1],
+        education_rows = nrow(z), distinct_categories = length(unique(z$Category)),
+        below_BA_share = sum(z$below_BA), BA_or_higher_share = sum(z$BA_or_higher),
+        total_share = sum(z[["Data Value"]]),
+        date_values = paste(unique(z$Date), collapse = "; "),
+        suppressed_rows = sum(z[["Recommend Suppress"]] == "Y", na.rm = TRUE)
+      )
+    }))
+
+    older <- read.csv(resource_paths[5], check.names = FALSE, stringsAsFactors = FALSE)
+    stopifnot(!anyNA(older$PUBID), !anyDuplicated(older$PUBID))
+    old_index <- match(raw$PUBID, older$PUBID)
+    primary_index <- match(analysis_data$PUBID, raw$PUBID)
+    date_text <- trimws(as.character(older$grad_month))
+    month_number <- match(substr(date_text, 1, 3), month.abb)
+    date_year <- suppressWarnings(as.integer(sub("^.* ([0-9]{4})$", "\\1", date_text)))
+    valid_parse <- grepl("^[A-Za-z]{3} [0-9]{4}$", date_text) & !is.na(month_number) & !is.na(date_year)
+    date_year[!valid_parse] <- NA_integer_
+    month_number[!valid_parse] <- NA_integer_
+    before_birth <- valid_parse & (date_year < older[["KEY!BDATE_Y"]] |
+      (date_year == older[["KEY!BDATE_Y"]] & month_number < older[["KEY!BDATE_M"]]))
+    old_extract_audit <- data.frame(
+      PUBID = raw$PUBID, matched_old = !is.na(old_index),
+      in_primary = primary_eligible, old_degree = older[["CVC_HIGHEST_DEGREE_EVER"]][old_index],
+      old_grad_month = date_text[old_index], parsed_grad_year = date_year[old_index],
+      parsed_grad_month = month_number[old_index], before_birth = before_birth[old_index]
+    )
+    old_extract_audit$valid_candidate_grad_date <- with(
+      old_extract_audit,
+      !is.na(parsed_grad_year) & !is.na(before_birth) & !before_birth
+    )
+
+    fixed_fields <- c(
+      "CV_HH_NET_WORTH_P", "CV_HGC_BIO_MOM", "CV_HGC_BIO_DAD",
+      "KEY!SEX", "KEY!RACE_ETHNICITY", "KEY!BDATE_Y"
+    )
+    fixed_field_checks <- do.call(rbind, lapply(fixed_fields, function(v) {
+      a <- raw[[v]]
+      b <- older[[v]][old_index]
+      both <- !is.na(a) & !is.na(b)
+      data.frame(variable = v, comparable = sum(both), different = sum(a[both] != b[both]))
+    }))
+
+    p <- old_extract_audit[old_extract_audit$in_primary, ]
+    near50 <- abs(analysis_data$onet_ba_share_raw - 50) <= 10
+    local_resource_summary <- data.frame(
+      item = c(
+        "Recovered census lookup rows", "Observed scores matched to lookup",
+        "Max absolute lookup difference", "Local O*NET RL occupations",
+        "RL occupations with all 12 categories", "RL max absolute sum deviation from 100",
+        "Local O*NET distinct Date values", "Old CSV rows", "All current respondents matched to old CSV",
+        "Old date records before birth", "Primary candidate valid graduation dates",
+        "Primary candidate dates in 2002-2010", "Primary people within 10 points of 50"
+      ),
+      value = c(
+        nrow(source_lookup), sum(is.finite(lookup_reconciliation$recovered_lookup_share)),
+        max(abs(lookup_reconciliation$difference), na.rm = TRUE), nrow(onet_audit),
+        sum(onet_audit$distinct_categories == 12), max(abs(onet_audit$total_share - 100)),
+        paste(sort(unique(rl$Date)), collapse = "; "), nrow(older), sum(!is.na(old_index)),
+        sum(before_birth, na.rm = TRUE), sum(p$valid_candidate_grad_date),
+        sum(p$valid_candidate_grad_date & p$parsed_grad_year >= 2002 & p$parsed_grad_year <= 2010),
+        sum(near50)
+      )
+    )
+  }
+}
+```
+
+```{r source-check-results, include=FALSE}
+# Keep source checks for inspection in R; avoid presenting technical reconciliation as an empirical finding.
+if (!is.null(local_resource_summary)) {
+  local_resource_summary <- local_resource_summary[local_resource_summary$item != "Local O*NET distinct Date values", ]
+}
+# Optional inspection after Run All:
+# local_resource_summary
+# fixed_field_checks
+
+# To inspect the person-level checks:
+# View(lookup_reconciliation)
+# View(old_extract_audit)
+# onet_audit
+```
+
+# Findings and remaining questions
+
+The table summarizes the OLS results and binary threshold checks.
+
+```{r findings-summary, echo=FALSE}
+# Collect presentation points without rerunning or changing any model.
+findings_summary <- data.frame(
+  Finding = c(
+    "Outcome and sample", "Adjusted major differences", "Family association",
+    "Incremental prediction", "Threshold sensitivity"
+  ),
+  Evidence = c(
+    sprintf("n = %d; score mean = %.3f, SD = %.3f", nrow(analysis_data), mean(analysis_data$y), sd(analysis_data$y)),
+    sprintf(
+      "C vs. STEM: social sciences/humanities %.3f; arts/communications %.3f",
+      coefficient_value("major_groupSocial Sciences & Humanities"), coefficient_value("major_groupArts & Communications")
+    ),
+    sprintf(
+      "C vs. A: F(%d,%d) = %.3f; p = %.3f", family_block_test$df_added,
+      family_block_test$residual_df, family_block_test$F, family_block_test$p_value
+    ),
+    sprintf(
+      "CV RMSE: A %.6f; C %.6f; C CV R2 %.5f", cv_value("A", "mean_RMSE"),
+      cv_value("C", "mean_RMSE"), cv_value("C", "mean_cv_R2")
+    ),
+    sprintf(
+      "Binary prevalence %.2f%% to %.2f%% across cutoffs 40 to 60",
+      100 * min(logit_threshold_description$underemployed_fraction), 100 * max(logit_threshold_description$underemployed_fraction)
+    )
+  ),
+  Interpretation = c(
+    "A continuous occupational underemployment index; the mean is not a binary underemployment rate.",
+    "Some adjusted contrasts are above zero; within-major distributions still overlap.",
+    "Limited evidence against the joint restriction; this does not establish no family influence.",
+    "Family measures add no average held-out RMSE improvement in these specifications.",
+    "The definition matters; prediction scores alone cannot validate 50 percent as optimal."
+  ),
+  check.names = FALSE
+)
+show_table(findings_summary, "Results for the report and presentation")
+
+# To inspect or copy selected rows in R:
+# View(findings_summary)
+```
+
+
+Parental schooling and wealth do not improve average held-out RMSE over A.
+Social sciences/humanities and arts/communications have higher adjusted
+scores than STEM. Binary label rates and some major comparisons depend on
+the occupational cutoff. These are conditional associations and prediction
+results, not causal effects or the total influence of family background.
+
+
+Limitations include selection into the highest-recorded-BA and observed-score
+sample, unweighted estimates, missing family information and single
+imputation, and the fixed historical occupational benchmark.
+Data documentation is included in the .cdb and .NLSY97 files. For definitions,
+see the [NLSY97 occupation guide](https://www.nlsinfo.org/content/cohorts/nlsy97/topical-guide/employment/occupation)
+and the [CAT-ASVAB guide](https://nlsinfo.org/content/cohorts/nlsy97/topical-guide/education/administration-cat-asvab).
+The 50 percent reference follows the majority-rule discussion in
+[Abel and Deitz](https://www.newyorkfed.org/medialibrary/media/research/staff_reports/sr749.pdf).
+

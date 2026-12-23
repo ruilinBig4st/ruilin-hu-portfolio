@@ -59,7 +59,7 @@ export default function ProjectPage({ params }: ProjectPageProps) {
             <p className="mt-6 text-sm font-semibold uppercase tracking-[0.2em] text-accent">{project.eyebrow}</p>
             <h1 className="mt-4 max-w-4xl text-4xl font-semibold leading-tight text-white md:text-6xl">{project.title}</h1>
             <p className="mt-6 max-w-3xl text-lg leading-8 text-muted">{project.overview}</p>
-            <div className="mt-8 flex flex-col gap-3 sm:flex-row">
+            <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
               {project.links.map((link) =>
                 link.href ? (
                   <ButtonLink

@@ -1,0 +1,12 @@
+{
+  "source_sha256": "55804db078a1c113a4085e38bda8462c315f9c1a887601d48e25cd6bcbd5dd58",
+  "provenance": "Existing notebook saved outputs; not retrained for publication.",
+  "limitation": "Image-level split; not patient-independent or external validation. Original notebook selects best model by test F1, so this is not an unbiased final model-selection estimate.",
+  "test_macro_f1": {
+    "ResNet50": 0.824122,
+    "ResNet101": 0.717534,
+    "DenseNet201": 0.68918,
+    "EfficientNetB0": 0.617083,
+    "VGG16": 0.566772
+  }
+}

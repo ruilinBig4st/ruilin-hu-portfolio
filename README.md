@@ -8,6 +8,10 @@ Source code: https://github.com/ruilinBig4st/ruilin-hu-portfolio
 
 ## Featured Projects
 
+- **Yelp Rating Prediction:** Spark RDD feature preparation and XGBoost regression over 455,854 training ratings, evaluated using 142,044 supplied validation ratings. Saved-output scores are distinguished from unconfirmed final submission results. [Source and evidence](projects/yelp-rating-prediction)
+- **Fungal Image Classification:** Five transfer-learning architectures with saved macro F1/AUC comparisons and explicit image-split/model-selection limitations. [Notebook and results](projects/fungi-image-classification)
+- **Graduate Underemployment Analysis:** Team econometrics study of 1,238 bachelor's-degree respondents, using nested models, held-out validation, and sensitivity checks. Only code and aggregate outputs are published. [Analysis and attribution](projects/underemployment-analysis)
+
 - **Mini SQL Engine for Health Data Exploration:** Python implementation of CSV processing and relational operations, applied to a 253,680-row health dataset. The browser demo presents prepared query results; the full Python source and data are available as downloads. [Project overview](https://ruilin-hu-portfolio.vercel.app/projects/mini-sql-engine-health-data) | [Demo](https://ruilin-hu-portfolio.vercel.app/demos/mini-sql-engine)
 - **Interactive Rental Market Visualization:** Linked map and scatter-plot exploration of 600 Sacramento-area rental listings using R, Plotly, Crosstalk, and HTML/JavaScript. The published map uses OpenStreetMap tiles without an embedded access token. [Project overview](https://ruilin-hu-portfolio.vercel.app/projects/interactive-rental-market-visualization) | [Demo](https://ruilin-hu-portfolio.vercel.app/demos/interactive-rental-market/index.html)
 

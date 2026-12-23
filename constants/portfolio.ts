@@ -14,6 +14,7 @@ import {
   Sparkles
 } from "lucide-react";
 import type { ContactLink, EducationItem, ExperienceItem, NavItem, Project, SkillGroup } from "@/types/portfolio";
+import { academicProjects } from "@/constants/academic-projects";
 
 export const contact = {
   email: "h13965060422@gmail.com",
@@ -35,8 +36,8 @@ export const navItems: NavItem[] = [
 export const education: EducationItem[] = [
   {
     school: "University of Southern California",
-    degree: "M.S. in Economic and Data Science | Current GPA: 3.75/4.0",
-    detail: "Graduate studying in  Machine Learning; Data Management; Econometrics; Microeconomic Analysis. "
+    degree: "M.S. in Economics and Data Science | Expected May 2027",
+    detail: "Machine Learning, Data Management, Data Mining, and Big Data Econometrics."
   },
   {
     school: "University of California, Davis",
@@ -47,18 +48,18 @@ export const education: EducationItem[] = [
 
 export const experience: ExperienceItem[] = [
   {
-    company: "Hungry Panda",
+    company: "HungryPanda",
     role: "Business Development & Marketing Intern",
     period: "May 2025 - Jul 2025",
     icon: BriefcaseBusiness,
     bullets: [
       "Developed partnerships with local restaurants and beverage shops to support merchant acquisition and promotional campaigns in the Davis market.",
-      "Built and managed a 500+ member WeChat community, increasing local user engagement and contributing to a 10% lift in brand awareness.",
+      "Built and managed a 500+ member WeChat community to support local user engagement and promotional communication.",
       "Translated local merchant and student-customer feedback into campaign priorities for a cross-cultural food delivery platform."
     ]
   },
   {
-    company: "China Industrial Bank",
+    company: "Industrial Bank, Hefei Yaohai Branch",
     role: "Loan Department Intern",
     period: "Jul 2024 - Aug 2024",
     icon: BarChart3,
@@ -82,6 +83,7 @@ export const experience: ExperienceItem[] = [
 ];
 
 export const projects: Project[] = [
+  ...academicProjects,
   {
     slug: "mini-sql-engine-health-data",
     title: "Mini SQL Engine for Health Data Exploration",
@@ -118,7 +120,7 @@ export const projects: Project[] = [
       { label: "Live Demo", href: "/demos/mini-sql-engine" },
       { label: "Source Zip", href: "/downloads/mini-sql-engine-source.zip" },
       { label: "Source + Data", href: "/downloads/mini-sql-engine-with-data.zip" },
-      { label: "GitHub Repository", disabledReason: "Repository URL has not been provided yet." }
+      { label: "GitHub Repository", href: "https://github.com/ruilinBig4st/ruilin-hu-portfolio/tree/master/projects/mini-sql-engine" }
     ],
     screenshots: [
       {
@@ -193,17 +195,17 @@ export const skills: SkillGroup[] = [
   {
     category: "Data Analysis",
     icon: PieChart,
-    items: ["Statistical analysis", "Business analysis", "Data cleaning", "Exploratory analysis"]
+    items: ["Statistical analysis", "Cross-validation", "Feature engineering", "XGBoost", "TensorFlow / Keras", "Business analysis"]
   },
   {
     category: "Visualization",
     icon: BarChart3,
-    items: ["Plotly", "Mapbox", "Leaflet", "Data storytelling"]
+    items: ["Plotly", "Matplotlib", "Seaborn", "Data storytelling"]
   },
   {
     category: "Tools",
     icon: FileText,
-    items: ["Microsoft Office Suite", "Excel", "HTML/JavaScript", "GitHub", "RStudio"]
+    items: ["Excel", "MySQL", "MongoDB (coursework)", "PySpark RDDs", "GitHub", "R Markdown"]
   }
 ];
 
