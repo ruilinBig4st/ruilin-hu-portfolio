@@ -1,0 +1,2 @@
+# Preserve the submitted R Markdown bytes recorded in the publication manifest.
+projects/underemployment-analysis/analysis.Rmd -text
