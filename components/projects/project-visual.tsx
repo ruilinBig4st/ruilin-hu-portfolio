@@ -12,7 +12,7 @@ export function ProjectVisual({ item }: ProjectVisualProps) {
   return (
     <div className="overflow-hidden rounded-lg border border-line bg-panel/70">
       <div className="relative flex aspect-[16/10] items-center justify-center bg-white/[0.03]">
-        {item.src ? <Image src={item.src} alt={item.title} fill sizes="(max-width: 768px) 100vw, 560px" className="object-contain" /> : <>
+        {item.src ? <a href={item.src} target="_blank" rel="noreferrer" aria-label={`Open full-size figure: ${item.title}`} className="focus-ring absolute inset-0"><Image src={item.src} alt={item.title} fill sizes="(max-width: 768px) 100vw, 560px" className="object-contain" /></a> : <>
         <div className="absolute inset-0 grid grid-cols-6 gap-px opacity-20" aria-hidden="true">
           {Array.from({ length: 36 }).map((_, index) => (
             <span key={index} className="bg-white/5" />

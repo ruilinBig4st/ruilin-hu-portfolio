@@ -1,6 +1,6 @@
 ---
 title: "ECON 570 Underemployment Analysis"
-date: "November 29, 2026"
+date: "December 14, 2026"
 output:
   html_document:
     toc: true
@@ -13,6 +13,7 @@ output:
 ```{r setup, include=FALSE}
 # Load the required package and set common display and validation options.
 library(readxl)
+library(sandwich)
 knitr::opts_chunk$set(
   echo = TRUE, message = FALSE, warning = TRUE,
   fig.width = 9, fig.height = 5, fig.align = "center", dpi = 160
@@ -40,6 +41,19 @@ show_table <- function(x, caption = NULL, digits = 3) {
 # mar lists bottom, left, top, right margins in text lines.
 # Colors below use ordinary R color names rather than hexadecimal codes.
 ```
+
+All original analyses and the added within-major family-background analysis
+are contained in this one R Markdown file. In RStudio, open this
+file from the fully extracted project folder and select **Knit**. Install the
+required packages once if needed:
+
+```r
+install.packages(c("readxl", "knitr", "rmarkdown", "sandwich"))
+```
+
+The Python extension remains in its own ZIP, as in the second draft. Unzip it,
+then run the Python script or notebook in its `Code` directory; paths are
+resolved relative to that extension, without a computer-specific folder.
 
 # Data and cleaning
 
@@ -2543,6 +2557,144 @@ if (!is.null(local_resource_summary)) {
 # onet_audit
 ```
 
+# Additional family-background analyses
+
+The following analysis asks whether associations between family resources
+and occupational underemployment differ across broad majors. These are
+conditional, unweighted associations, not causal effects. HC3 inference
+addresses heteroskedasticity; it does not account for all uncertainty
+introduced by single imputation.
+
+```{r added-family-estimation, include=FALSE}
+revision_tables <- list()
+write_out <- function(x,name) revision_tables[[name]] <<- x
+robust_rows <- function(m,model) {
+ b <- coef(m);V <- vcovHC(m,type='HC3');s <- sqrt(diag(V));crit <- qt(.975,df.residual(m))
+ data.frame(model=model,term=names(b),estimate=b,se_HC3=s,lower=b-crit*s,upper=b+crit*s,p=2*pt(-abs(b/s),df.residual(m)),n=nobs(m),row.names=NULL)
+}
+wald <- function(m,L,label) {
+ if(is.vector(L)) L <- matrix(L,nrow=1)
+ b <- coef(m);V <- vcovHC(m,type='HC3');a <- drop(L%*%b);S <- L%*%V%*%t(L)
+ q <- qr(L)$rank;f <- drop(t(a)%*%solve(S,a))/q
+ data.frame(test=label,df1=q,df2=df.residual(m),F=f,p=pf(f,q,df.residual(m),lower.tail=FALSE))
+}
+unit_L <- function(m,terms) {
+ L <- matrix(0,length(terms),length(coef(m)),dimnames=list(NULL,names(coef(m))))
+ for(i in seq_along(terms)) L[i,terms[i]] <- 1
+ L
+}
+write_out(do.call(rbind,lapply(c('A','B','C'),function(nm) robust_rows(models[[nm]],nm))),'ols_HC3')
+write_out(ols_model_summary,'ols_fit')
+fam <- c('mother_schooling','father_schooling','wealth_asinh')
+fb <- c('mother_schooling','father_schooling','mother_schooling_missing','father_schooling_missing')
+fw <- c('wealth_asinh','wealth_asinh_missing')
+ft <- rbind(wald(model_B,unit_L(model_B,fb),'B: schooling plus flags'),wald(model_C,unit_L(model_C,fw),'C: wealth plus flag'),wald(model_C,unit_L(model_C,c(fb,fw)),'C: all family terms'),wald(model_C,unit_L(model_C,fam),'C: resource coefficients conditional on flags'))
+write_out(ft,'family_tests_HC3')
+
+# Field-of-study heterogeneity: never treat imputed majors as observed groups.
+major_data <- analysis_data[!is.na(analysis_data$major_group),,drop=FALSE]
+majpred <- setdiff(main_variables,'major_group_missing')
+mp <- prepare_pair(major_data,major_data,majpred)$train
+f_maj <- update(formula_C,.~. - major_group_missing + major_group:(mother_schooling+father_schooling+wealth_asinh))
+major_model <- lm(f_maj,data=mp,na.action=na.fail)
+stopifnot(!anyNA(coef(major_model)),nobs(major_model)==1214)
+int_terms <- grep(':',names(coef(major_model)),value=TRUE)
+stopifnot(length(int_terms)==15)
+write_out(wald(major_model,unit_L(major_model,int_terms),'All 15 major by family interactions'),'major_global_HC3')
+get_int <- function(g,v) {
+ candidates <- c(paste0('major_group',g,':',v),paste0(v,':major_group',g))
+ hit <- intersect(candidates,names(coef(major_model)));stopifnot(length(hit)==1);hit
+}
+major_rows <- list();major_tests <- list()
+scales <- c(mother_schooling=4,father_schooling=4,wealth_asinh=IQR(major_data$wealth_asinh,na.rm=TRUE))
+for(g in levels(major_data$major_group)) {
+  L <- unit_L(major_model,fam)
+  if(g!='STEM') for(j in seq_along(fam)) L[j,get_int(g,fam[j])] <- 1
+  z <- wald(major_model,L,g);z$comparison <- 'Within-major resources jointly zero';major_tests[[length(major_tests)+1]] <- z
+  if(g!='STEM') {
+    z <- wald(major_model,unit_L(major_model,vapply(fam,function(v)get_int(g,v),'')),g)
+    z$comparison <- 'Family slopes equal STEM';major_tests[[length(major_tests)+1]] <- z
+  }
+  V <- vcovHC(major_model,type='HC3');crit <- qt(.975,df.residual(major_model))
+  for(j in seq_along(fam)) {
+    l <- L[j,]*scales[j];b <- sum(l*coef(major_model));se <- sqrt(drop(l%*%V%*%l))
+    major_rows[[length(major_rows)+1]] <- data.frame(major=g,term=fam[j],scale=scales[j],estimate=b,se_HC3=se,lower=b-crit*se,upper=b+crit*se,p=2*pt(-abs(b/se),df.residual(major_model)),n=sum(major_data$major_group==g))
+  }
+}
+mt <- do.call(rbind,major_tests)
+mt$p_Holm <- NA_real_
+for(cmp in unique(mt$comparison)) mt$p_Holm[mt$comparison==cmp] <- p.adjust(mt$p[mt$comparison==cmp],method='holm')
+mc <- do.call(rbind,major_rows)
+mc$p_Holm_18 <- p.adjust(mc$p,method='holm')
+write_out(mc,'major_contrasts_HC3');write_out(mt,'major_tests_HC3')
+write_out(robust_rows(major_model,'Major interaction'),'major_full_HC3')
+md <- do.call(rbind,lapply(levels(major_data$major_group),function(g){d<-major_data[major_data$major_group==g,];data.frame(major=g,n=nrow(d),score_mean=mean(d$y),score_sd=sd(d$y),binary_50_n=sum(d$onet_ba_share_raw<=50),binary_50_pct=100*mean(d$onet_ba_share_raw<=50),mother_mean=mean(d$mother_schooling,na.rm=TRUE),father_mean=mean(d$father_schooling,na.rm=TRUE),wealth_median=median(d$wealth_1997,na.rm=TRUE),wealth_missing_pct=100*mean(is.na(d$wealth_1997)))}))
+write_out(md,'major_descriptives')
+
+
+```
+
+## Main OLS results with HC3 inference
+
+Point estimates and sample membership are unchanged. These tables add HC3
+standard errors and joint tests, separating the three resource coefficients
+from the associated missingness flags.
+
+```{r added-HC3-tables, echo=FALSE}
+show_table(revision_tables$ols_fit, "Original OLS fit statistics", digits=6)
+show_table(revision_tables$ols_HC3, "A/B/C coefficients with HC3 standard errors and intervals", digits=6)
+show_table(revision_tables$family_tests_HC3, "HC3 family-background joint tests", digits=6)
+```
+
+The six added family-resource and missingness terms in C are jointly
+uncertain (HC3 p = `r sprintf("%.3f", ft$p[ft$test=="C: all family terms"])`).
+This does not establish that family background has zero effect.
+
+## Family-background associations within major subgroups
+
+This model adds all 15 interactions between the five nonreference major
+groups and the three family resources to Model C. Other controls retain
+common coefficients. STEM is the reference. We exclude the 24 respondents
+without an observed major rather than assign them to imputed subgroups;
+the interaction sample is therefore `r format(nrow(major_data),big.mark=",")`.
+Other predictors are imputed within this analysis sample using the original
+preprocessing rules. No outcome is imputed.
+
+The reported within-major contrasts correspond to four additional years of
+one parent's schooling or one observed interquartile range of transformed
+wealth. The wealth transformation remains `asinh(wealth/10000)`. Intervals
+are pointwise HC3 t intervals. We report raw p-values and Holm adjustments
+for 18 individual resource contrasts, six within-major joint tests, and five
+comparisons with STEM, respectively.
+
+```{r added-major-tables, echo=FALSE}
+show_table(revision_tables$major_descriptives, "Observed-major subgroup descriptives", digits=6)
+show_table(revision_tables$major_global_HC3, "Joint test of all 15 major-by-family interactions", digits=6)
+show_table(revision_tables$major_contrasts_HC3, "Within-major resource contrasts and HC3 confidence intervals", digits=6)
+show_table(revision_tables$major_tests_HC3, "Within-major family-resource tests and comparisons with STEM", digits=6)
+```
+
+The global interaction test gives p =
+`r sprintf("%.3f", revision_tables$major_global_HC3$p)`.
+For Social Sciences & Humanities (N = 320), the within-group family-resource
+joint test gives p =
+`r sprintf("%.3f", mt$p[mt$test=="Social Sciences & Humanities" & mt$comparison=="Within-major resources jointly zero"])`;
+the comparison of its family slopes with STEM gives p =
+`r sprintf("%.3f", mt$p[mt$test=="Social Sciences & Humanities" & mt$comparison=="Family slopes equal STEM"])`.
+No within-major family block rejects at 5%. Nominal findings in the Other
+group do not survive the relevant Holm adjustments. Broad categories and
+wide intervals limit the conclusions; these tests do not establish zero
+effects or measure whether family background affects major choice.
+
+<details>
+<summary>Full interaction-model coefficients</summary>
+
+```{r added-major-full, echo=FALSE}
+show_table(revision_tables$major_full_HC3, "Full major-interaction model: HC3 coefficients", digits=6)
+```
+
+</details>
+
 # Findings and remaining questions
 
 The table summarizes the OLS results and binary threshold checks.
@@ -2605,3 +2757,9 @@ and the [CAT-ASVAB guide](https://nlsinfo.org/content/cohorts/nlsy97/topical-gui
 The 50 percent reference follows the majority-rule discussion in
 [Abel and Deitz](https://www.newyorkfed.org/medialibrary/media/research/staff_reports/sr749.pdf).
 
+
+
+The added within-major analysis does not detect a reliable family-resource
+block in SS/Humanities or a global difference in slopes across the broad
+majors. These results do not establish zero family associations; broad
+groups, selection and imprecise estimates limit the conclusions.

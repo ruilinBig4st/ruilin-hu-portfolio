@@ -5,6 +5,7 @@ import Link from "next/link";
 import { ButtonLink } from "@/components/ui/button-link";
 import { DisabledLink } from "@/components/ui/disabled-link";
 import { ProjectVisual } from "@/components/projects/project-visual";
+import { ProjectCaseStudy } from "@/components/projects/project-case-study";
 import { getProjectBySlug, portfolio, projects } from "@/constants/portfolio";
 import { getSiteUrl } from "@/utils/site-url";
 
@@ -94,7 +95,8 @@ export default function ProjectPage({ params }: ProjectPageProps) {
           </aside>
         </section>
 
-        <section className="grid gap-5 md:grid-cols-2" aria-label="Project screenshots">
+        {project.caseStudy && <ProjectCaseStudy study={project.caseStudy} />}
+        <section className="grid gap-5 md:grid-cols-2" aria-label="Project figures and screenshots">
           {project.screenshots.map((item) => (
             <ProjectVisual key={item.title} item={item} />
           ))}

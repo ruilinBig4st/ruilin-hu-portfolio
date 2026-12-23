@@ -17,6 +17,7 @@ export type EducationItem = {
   school: string;
   degree: string;
   detail: string;
+  courses?: { name: string; summary: string }[];
 };
 
 export type ExperienceItem = {
@@ -57,10 +58,20 @@ export type Project = {
   details: string[];
   links: ProjectLink[];
   screenshots: ProjectScreenshot[];
+  caseStudy?: {
+    metrics: { value: string; label: string }[];
+    researchQuestion: string;
+    methods: { title: string; body: string }[];
+    findings: { title: string; body: string }[];
+    table: { caption: string; columns: string[]; rows: string[][]; note: string };
+    reportUrl: string;
+    reportNote: string;
+  };
 };
 
 export type SkillGroup = {
   category: string;
   icon: LucideIcon;
   items: string[];
+  description?: string;
 };

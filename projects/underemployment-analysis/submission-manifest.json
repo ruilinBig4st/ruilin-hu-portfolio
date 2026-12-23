@@ -1,0 +1,13 @@
+{
+  "source_archive": "final.zip (user-confirmed final submission)",
+  "archive_sha256": "fd17561102aade0490553d4b21ca260a7411849a7ff0329f0f9b88cfc7fe4a71",
+  "rmd_sha256": "e7000c8d0b8ac50b1cc21c8608db6fcfbca3b0cbc6a2c40560277da7b0429080",
+  "original_report_sha256": "f164d765a5467fef91b20dbdc21912e0ccb2337c7138ae3c9b1166329faccf26",
+  "public_report_sha256": "6087a97a4af1f26092fff74928e965b97634e7afc6beb6fadb228d3d798a7890",
+  "publication_changes": [
+    "Report respondent IDs replaced with case labels; document metadata removed.",
+    "Original R Markdown bytes retained.",
+    "Raw datasets, nested data archives and rendered row-level notebook excluded."
+  ],
+  "metric_provenance": "Website model table transcribed from final report Table 8; report images extracted directly. Models not rerun for publication."
+}

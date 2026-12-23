@@ -31,6 +31,18 @@ export function AboutSection() {
           ))}
         </div>
       </motion.div>
+      <div className="mt-10 border-t border-line pt-8">
+        <h3 className="text-xl font-semibold text-white">Selected Coursework</h3>
+        <div className="mt-5 grid gap-x-8 gap-y-6 md:grid-cols-2">
+          {portfolio.education.flatMap((school) => (school.courses ?? []).map((course) => (
+            <div key={course.name} className="border-b border-line pb-5">
+              <p className="text-xs font-medium text-accent">{school.school}</p>
+              <h4 className="mt-2 text-base font-semibold text-white">{course.name}</h4>
+              <p className="mt-2 text-sm leading-6 text-muted">{course.summary}</p>
+            </div>
+          )))}
+        </div>
+      </div>
     </Section>
   );
 }

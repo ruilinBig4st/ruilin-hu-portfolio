@@ -37,12 +37,22 @@ export const education: EducationItem[] = [
   {
     school: "University of Southern California",
     degree: "M.S. in Economics and Data Science | Expected May 2027",
-    detail: "Machine Learning, Data Management, Data Mining, and Big Data Econometrics."
+    detail: "Machine Learning, Data Management, Data Mining, and Big Data Econometrics.",
+    courses: [
+      { name: "Data Management (DSCI 551)", summary: "Relational data, SQL operations, document databases, and custom CSV query processing." },
+      { name: "Machine Learning (DSCI 552)", summary: "Supervised learning, model evaluation, and transfer learning for image classification." },
+      { name: "Data Mining (DSCI 553)", summary: "Spark RDD transformations, recommendation features, and large-scale rating prediction." },
+      { name: "Big Data Econometrics (ECON 570)", summary: "Regression, robust inference, repeated cross-validation, and sensitivity analysis for social data." }
+    ]
   },
   {
     school: "University of California, Davis",
     degree: "B.S. in Statistics, Data Science Track | GPA: 3.635/4.0",
-    detail: "Machine Learning, Statistical Learning, Database Systems, Statistical Modeling, Probability Theory, Mathematical Statistics, Data Management, Data Visualization."
+    detail: "Statistical learning, regression, probability, mathematical statistics, and data visualization.",
+    courses: [
+      { name: "Statistical Learning & Regression", summary: "Statistical modeling foundations, predictive analysis, and interpretation of uncertainty." },
+      { name: "Data Visualization", summary: "Interactive R graphics, linked Plotly views, geographic exploration, and JavaScript callbacks." }
+    ]
   }
 ];
 
@@ -190,22 +200,26 @@ export const skills: SkillGroup[] = [
   {
     category: "Languages",
     icon: Sparkles,
-    items: ["Python", "R", "SQL", "C"]
+    items: ["Python", "R", "SQL", "C"],
+    description: "Statistical analysis, analytical queries, and reusable data-processing code."
   },
   {
     category: "Data Analysis",
     icon: PieChart,
-    items: ["Statistical analysis", "Cross-validation", "Feature engineering", "XGBoost", "TensorFlow / Keras", "Business analysis"]
+    items: ["OLS / Logistic regression", "HC3 robust inference", "Repeated cross-validation", "Feature engineering", "pandas / NumPy", "XGBoost", "TensorFlow / Keras"],
+    description: "Predictive modeling and statistical inference, with explicit checks for leakage, missingness, and generalization."
   },
   {
     category: "Visualization",
     icon: BarChart3,
-    items: ["Plotly", "Matplotlib", "Seaborn", "Data storytelling"]
+    items: ["Plotly / Crosstalk", "Matplotlib", "Seaborn", "Geospatial exploration", "Data storytelling"],
+    description: "Linked exploratory views and clear presentation of model comparisons, uncertainty, and research findings."
   },
   {
     category: "Tools",
     icon: FileText,
-    items: ["Excel", "MySQL", "MongoDB (coursework)", "PySpark RDDs", "GitHub", "R Markdown"]
+    items: ["Excel", "MySQL", "MongoDB (coursework)", "PySpark RDDs", "Git / GitHub", "R Markdown"],
+    description: "Structured data preparation, distributed transformations, version control, and reproducible analysis reports."
   }
 ];
 
@@ -224,10 +238,10 @@ export const credentials = [
 
 export const portfolio = {
   name: "Ruilin Hu",
-  role: "Data Analyst | Economic & Data Science M.S. Student",
+  role: "Data Analyst | Economics & Data Science M.S. Student",
   location: "Los Angeles, CA",
   summary:
-    "Statistics and Economic & Data Science student focused on turning data into business insights through SQL, Python, R, visualization, and business-facing analysis.",
+    "Statistics and Economics & Data Science student focused on turning data into business insights through SQL, Python, R, visualization, and business-facing analysis.",
   headline: "Turning data into business insights.",
   subheadline:
     "I build clear analyses, decision-ready dashboards, and business narratives for data analyst, data scientist, business analyst, and AI-data roles.",

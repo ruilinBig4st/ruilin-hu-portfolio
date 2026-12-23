@@ -17,6 +17,7 @@ export function SkillsSection() {
                 <Icon className="size-5 text-accent" aria-hidden="true" />
                 <h3 className="font-semibold text-white">{group.category}</h3>
               </div>
+              {group.description && <p className="mt-3 text-sm leading-6 text-muted">{group.description}</p>}
               <div className="mt-4 flex flex-wrap gap-2">
                 {group.items.map((skill) => (
                   <span key={skill} className="rounded-md bg-white/[0.06] px-3 py-1.5 text-sm text-steel">
