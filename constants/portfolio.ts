@@ -101,14 +101,14 @@ export const projects: Project[] = [
     icon: Database,
     stack: ["Python", "SQL Parsing", "CSV Processing", "Relational Operations", "Testing"],
     businessValue:
-      "Built a lightweight SQL-style query engine from scratch to explore 253,680 health survey records across heart disease, BMI, activity, age, income, and care-access variables.",
+      "Delivered an interactive Python SQL shell that turns two health CSV datasets, including a 253,680-row source, into queryable tables without a database server.",
     highlights: [
-      "Implemented custom CSV parsing, column-oriented in-memory storage, SELECT projection, WHERE filtering, GROUP BY aggregation, and inner joins.",
-      "Validated relational operations with tests covering projection, filtering, aggregation, joins, and SQL query execution.",
-      "Used health indicators data to support exploratory questions such as obesity prevalence, activity patterns, and heart disease rates by age group."
+      "Enabled ad hoc filtering, grouped summaries, and inner joins through an interactive SQL command-line interface.",
+      "Returned tabular query results and query-error feedback over two registered health datasets.",
+      "Implemented custom CSV parsing, column-oriented storage, and example checks for relational operations."
     ],
     overview:
-      "A from-scratch Python query engine that turns CSV files into a simplified relational analysis layer. The project demonstrates how analytical operations work below the surface of SQL tools.",
+      "A from-scratch Python query engine that turns two CSV datasets into queryable tables. Its interactive shell accepts SQL-like queries and returns tabular results, making filtering, grouped summaries, and joins available without a database backend.",
     role:
       "Designed and implemented the CSV parser, in-memory DataFrame abstraction, SQL parser, relational operations, command-line app, and validation scripts.",
     challenge:
@@ -116,9 +116,9 @@ export const projects: Project[] = [
     solution:
       "I built column-oriented storage, then layered projection, filtering, aggregation, joins, and a basic SQL interpreter over it. I also used targeted tests to validate behavior across the main relational operations.",
     results: [
-      "Processed a 253,680-row public health indicators dataset with 22 variables.",
-      "Supported SELECT, WHERE, GROUP BY aggregation, and inner join workflows.",
-      "Created a project that is strongest for SQL-heavy analyst and analytics engineering interviews."
+      "Delivered a command-line SQL shell that registers two health datasets, including a 253,680-row, 22-variable source.",
+      "Enabled SQL-based projection, filtering, grouped aggregation, and inner joins, with tabular output and error feedback.",
+      "Included query examples and operation-level checks; the website demo shows prepared results rather than executing the Python engine live."
     ],
     details: [
       "The engine loads CSV data into Python dictionaries keyed by column names.",
@@ -152,11 +152,11 @@ export const projects: Project[] = [
     icon: Map,
     stack: ["R", "Plotly", "Mapbox", "Crosstalk", "HTML", "JavaScript"],
     businessValue:
-      "Built an interactive rental-market explorer for 600 Sacramento-area Craigslist listings, helping users connect geographic location with price, square footage, and property details.",
+      "Delivered an interactive HTML explorer for 600 instructor-provided Sacramento-area listings, linking map selections, price-versus-area comparisons, and individual property details.",
     highlights: [
-      "Linked a Mapbox rental map with a Plotly price-vs-square-footage scatter plot using Crosstalk highlighting.",
-      "Added JavaScript click and double-click callbacks to reveal listing-level details and synchronize selections across views.",
-      "Surfaced a geographic insight that larger rental units in the sample clustered around Davis while Woodland listings tended to be smaller."
+      "Synchronized map and scatter-plot selections so each listing can be inspected across location, price, and floor area.",
+      "Published an HTML interface with click-to-view property details and double-click reset, driven by JavaScript callbacks.",
+      "Used instructor-provided Craigslist data; observations describe this sample rather than a market-wide estimate."
     ],
     overview:
       "An interactive data visualization project that helps users explore rental listings geographically and analytically through linked map, scatter plot, and detail-table interactions.",
@@ -167,9 +167,9 @@ export const projects: Project[] = [
     solution:
       "I used Crosstalk highlighting to connect the map and scatter plot, then added JavaScript event handlers that display listing metadata in a dynamic HTML table on click and hide it on double-click.",
     results: [
-      "Built a live interactive demo from 600 Sacramento-area Craigslist rental listings.",
-      "Connected location, price, square footage, bathroom count, and listing metadata in one interface.",
-      "Revealed a sample pattern: larger listings clustered around Davis while Woodland listings tended to be smaller."
+      "Delivered a saved HTML explorer covering 600 instructor-provided Sacramento-area rental listings.",
+      "Linked two visual views and a dynamic detail table so users can compare listing prices, floor area, location, and property attributes.",
+      "Enabled selection from either view, synchronized highlighting, and a double-click reset; no measured user time-saving or business impact is claimed."
     ],
     details: [
       "The map uses Plotly Mapbox markers with price-based color encoding.",

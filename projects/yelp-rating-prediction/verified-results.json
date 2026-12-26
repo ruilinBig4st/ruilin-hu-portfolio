@@ -1,0 +1,30 @@
+{
+  "verification_method": "Read saved prediction CSVs and match every row exactly to supplied validation labels by user/business keys. No model retraining.",
+  "training_ratings": 455854,
+  "validation_ratings": 142044,
+  "submitted_source": {
+    "file": "competition_blend.py",
+    "original_filename": "competition_blend 最好版本.py",
+    "sha256": "5a44be98fd05786e1ec5f0e4b3bc36a7761d9514a5e807a6cd888ca97b129cf0",
+    "attribution": "Ruilin Hu confirmed independent completion and final submission of this best-version script."
+  },
+  "saved_outputs": [
+    {
+      "rows": 142044,
+      "rmse": 0.9671784830272825,
+      "mae": 0.7523116958946664,
+      "sha256": "08b6cf077793b91cb3cc91df78e405939fd802353f183f27494c83eafa5f5a60",
+      "file": "output.csv"
+    },
+    {
+      "rows": 142044,
+      "rmse": 0.9665315959599927,
+      "mae": 0.7518737670939113,
+      "sha256": "d8c90c6ac8f664f2883870f24c3e5ba8213a41d3a9e12e8fc8bc547f55c6b813",
+      "file": "blend_output.csv"
+    }
+  ],
+  "relative_rmse_reduction_vs_other_saved_output_percent": 0.06688393907037757,
+  "evaluation_scope": "Supplied local validation only. No hidden-test score, leaderboard rank, or deployed business impact established.",
+  "raw_data_included": false
+}

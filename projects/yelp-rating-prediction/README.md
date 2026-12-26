@@ -5,7 +5,7 @@ Academic project using Python, PySpark RDDs, and XGBoost. Training input contain
 ## Implementation
 
 - `competition.py`: rating histories, metadata, smoothed aggregate and preference features, XGBoost regression.
-- `competition_blend.py`: blending variant.
+- `competition_blend.py`: user-confirmed final submission, originally named `competition_blend 最好版本.py`; a two-model XGBoost blend with an internally selected weight.
 - `competition_ablation.py`: feature ablation variant.
 - Training history features remove the current row's label. This reduces direct label leakage, but does not establish temporally valid metadata or production generalization.
 
@@ -20,8 +20,10 @@ An earlier independent audit matched existing prediction CSVs to the supplied va
 | output.csv | 142,044 | 0.9671784830 | 0.7523116959 |
 | blend_output.csv | 142,044 | 0.9665315960 | 0.7518737671 |
 
-These scores describe **saved outputs**, not a verified mapping to the current script versions. Comments in scripts may document different experiments. This is not a hidden-test score, leaderboard rank, or measured business impact. Raw CSVs are deliberately not redistributed.
+Ruilin confirmed that the best-version blending script was the final submitted version. Its recorded RMSE and MAE agree with the independently recomputed `blend_output.csv` metrics above. The public `competition_blend.py` preserves that submitted source byte-for-byte; its hash is recorded in `verified-results.json`.
+
+The other saved output is shown for traceability, not as a major improvement claim: the blend's relative RMSE reduction is only about 0.067%. These are supplied local validation results, not hidden-test scores, a leaderboard rank, or measured business impact. No model was retrained for this update. Raw CSVs are deliberately not redistributed.
 
 ## Contribution
 
-The project is listed on Ruilin Hu's resume. Exact individual/team contribution boundaries and the final submitted code version remain unconfirmed; the portfolio does not claim sole authorship or a personal competition ranking.
+Ruilin Hu confirmed independent completion of the project and submission of the best-version blending script. The project covers RDD-based preparation, rating-history and metadata features, regression, blending, and validation. No competition ranking or hidden-grading result has been established.

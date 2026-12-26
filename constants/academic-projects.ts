@@ -10,17 +10,17 @@ export const academicProjects: Project[] = [
     eyebrow: "Machine Learning / Recommendation",
     icon: TrendingUp,
     stack: ["Python", "PySpark RDDs", "XGBoost", "Feature Engineering"],
-    businessValue: "Modeled user-business ratings using 455,854 training observations to explore how rating histories and business context can improve recommendation signals.",
+    businessValue: "Independently built a Yelp rating predictor with 455,854 training ratings, achieving RMSE 0.9665 and MAE 0.7519 on 142,044 supplied validation ratings.",
     highlights: [
-      "Built Spark RDD transformations and keyed aggregations for rating-history and metadata features.",
+      "Combined Spark RDD feature preparation with a two-model XGBoost blend to predict user-business ratings.",
       "Used row-excluded training aggregates to reduce direct target leakage in historical features.",
-      "Assessed saved predictions against 142,044 local validation ratings using RMSE and MAE."
+      "Achieved validation RMSE 0.9665 and MAE 0.7519; results were verified from saved predictions matched to supplied rating labels."
     ],
-    overview: "A course-project rating-prediction pipeline combining distributed data preparation with gradient-boosted regression. It explores the role of user preferences, business characteristics, and activity metadata in predicting ratings.",
-    role: "Academic project presented on my resume. The available code covers feature preparation, XGBoost regression, blending experiments, and validation. Individual contribution boundaries and the final submitted version have not yet been confirmed.",
+    overview: "An independently completed rating-prediction project combining Spark RDD feature preparation with a two-model XGBoost blend. The submitted version achieved RMSE 0.9665 and MAE 0.7519 on 142,044 supplied validation ratings.",
+    role: "Independently completed Spark RDD feature preparation, XGBoost regression, blending experiments, and validation. My final submission uses the two-model blend published here as competition_blend.py.",
     challenge: "Sparse user-business histories require useful fallback features, while aggregate rating features can accidentally include the training label they are supposed to predict.",
-    solution: "Used keyed RDD aggregations, smoothed history features, metadata fallbacks, and row-excluded training statistics. Separate evaluation compares predictions with the supplied validation labels.",
-    results: ["455,854 training ratings and 142,044 supplied validation ratings.", "Saved blend_output.csv: local RMSE 0.9665 and MAE 0.7519, independently recomputed from the existing file.", "Saved-output metrics are not a leaderboard result and are not attributed to a confirmed final code version."],
+    solution: "Used keyed RDD aggregations, smoothed history features, metadata fallbacks, and row-excluded training statistics. Blended two XGBoost regressors, with the blend weight selected on an internal training split. Separate evaluation compares predictions with the supplied validation labels.",
+    results: ["Achieved RMSE 0.9665 and MAE 0.7519 on 142,044 supplied validation ratings after training on 455,854 ratings.", "Delivered and submitted the independently developed two-model XGBoost blending version, with Spark RDD-based data preparation.", "Validation metrics were recomputed from saved predictions and agree with the submitted script's recorded results. They are not hidden-test scores or a competition ranking."],
     details: ["Original data, review text, user records, IDs and prediction rows are not redistributed.", "The provided scripts include baseline, blending, and ablation variants; these were not retrained during publication.", "Metadata timing and the supplied validation design limit claims about future production performance.", "This is rating prediction, not a deployed recommendation service or measured business uplift."],
     links: [{ label: "GitHub Source & Notes", href: `${source}/yelp-rating-prediction` }],
     screenshots: []

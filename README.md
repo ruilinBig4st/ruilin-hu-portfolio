@@ -8,7 +8,7 @@ Source code: https://github.com/ruilinBig4st/ruilin-hu-portfolio
 
 ## Featured Projects
 
-- **Yelp Rating Prediction:** Spark RDD feature preparation and XGBoost regression over 455,854 training ratings, evaluated using 142,044 supplied validation ratings. Saved-output scores are distinguished from unconfirmed final submission results. [Source and evidence](projects/yelp-rating-prediction)
+- **Yelp Rating Prediction:** Independently completed Spark RDD preparation and a two-model XGBoost blend over 455,854 training ratings. The confirmed submitted version achieved local validation RMSE **0.9665** and MAE **0.7519** on 142,044 supplied ratings. [Source and evidence](projects/yelp-rating-prediction)
 - **Fungal Image Classification:** Five transfer-learning architectures with saved macro F1/AUC comparisons and explicit image-split/model-selection limitations. [Notebook and results](projects/fungi-image-classification)
 - **Graduate Underemployment Analysis:** Team econometrics study of 1,238 bachelor's-degree respondents, using nested models, held-out validation, and sensitivity checks. Only code and aggregate outputs are published. [Analysis and attribution](projects/underemployment-analysis)
 

@@ -1,2 +1,4 @@
 # Preserve the submitted R Markdown bytes recorded in the publication manifest.
 projects/underemployment-analysis/analysis.Rmd -text
+# Preserve the user-confirmed Yelp submission bytes recorded in verified-results.json.
+projects/yelp-rating-prediction/competition_blend.py -text
